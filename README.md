@@ -10,28 +10,38 @@ A prebuilt `mewl` binary runs without Rust. To build and install from source, in
 
 ## Commands
 
-| Command | What it does |
-| --- | --- |
-| `mewl fetch http [version]` | Downloads and caches a connector globally. Omit the version for the latest release. Use `group:artifact` for other Maven coordinates. |
-| `mewl prepare [project]` | Resolves the project's `pom.xml` and caches the exact connector versions Maven selected. Re-run after changing dependencies, parents, or active profiles. |
-| `mewl validate greeting.yaml` | Checks the YAML against the cache. Add `--json` for agents and scripts. |
-| `mewl emit greeting.yaml --project my-app` | Writes flow XML, `global.xml` when needed, and resources into an existing prepared Maven project. |
-| `mewl plan greeting.yaml --output deps` | Creates a starter `pom.xml` for a new project from the connectors used in the YAML. |
-| `mewl generate greeting.yaml --prepared deps --output app` | Creates a new Mule project using a prepared POM, the generated XML, and the resources. |
+Run these commands from your Mule project directory. Replace `greeting.yaml` with the path to your YAML.
 
-## Try the example
+| Step | Command | Result |
+| --- | --- | --- |
+| Optional starter XML | `mewl .` | Creates `src/main/mule/application.xml`. |
+| 1. Fetch a connector | `mewl fetch http 1.10.3` | Downloads the specified version and prints the SQLite model location. The version is required. |
+| 2. Create a POM | `mewl plan greeting.yaml` | Writes a formatted `pom.xml` in the current directory. Skip this step if you already have a POM. |
+| 3. Prepare the project | `mewl prepare` | Caches the versions resolved from the current POM. Run it again after changing Maven dependencies, parents, or active profiles. |
+| 4. Validate YAML | `mewl validate greeting.yaml --project .` | Checks the YAML against the current project's connector models. Add `--json` for machine-readable diagnostics. |
+| 5. Generate the project | `mewl generate greeting.yaml` | Writes Mule XML and project defaults in the current directory. |
+| 6. Build | `mvn package` | Builds the Mule application JAR. |
 
-```sh
-mewl fetch http 1.10.3
-mewl validate examples/greeting.yaml
-mewl plan examples/greeting.yaml --output deps
-mewl prepare deps
-mewl generate examples/greeting.yaml --prepared deps --output app
+In a directory without a POM, `mewl generate greeting.yaml` can create both the POM and the Mule files using previously fetched models. With an existing POM, run `mewl prepare` before generation. Use `mewl model` to review the cached models as JSON. Set `MEWL_HOME` to choose the cache directory.
+
+## Arrange your flow files
+
+Use `files` to group flows by their output path relative to `src/main/mule`. See the [greeting example](examples/greeting.yaml).
+
+```yaml
+files:
+  - fileName: greeting-api.xml
+    flows:
+      - name: greeting
+        steps:
+          - component: core:logger
+            parameters:
+              message: Hello
 ```
 
-Keep connector dependencies in `pom.xml` so Maven and Mewl use the same versions. You can name the flow YAML anything. The example loads `resources/config.yaml` through `global.xml`, and uses `${...}` references in the flow definition. Use deployment properties or a Mule Secure Configuration Properties connector with `${secure::key}` references for secrets. Mewl creates output folders and preserves existing files. Use `resources/` next to the YAML or the Maven project's `src/main/resources/` for inputs.
+A flow can omit `source`. Use `kind: subflow` for a Mule subflow. Mewl writes global configurations to `global.xml` and loads declared property files from `src/main/resources`.
 
-The connector cache retains versions across projects. Mewl imports Mule Java extension models and their generated schemas, or embedded models with matching schemas. `MEWL_HOME` can override the cache location.
+New projects include `mule-artifact.json` with Java 17 and secure property names, plus the default `src/main/resources/log4j2.xml`. The starter POM uses the Mule runtime and plugin versions from the sample. Configure your deployment target and supply secret values outside version control.
 
 ## VS Code
 

@@ -280,7 +280,11 @@ fn validate(app: &App, registry: &Registry) -> Vec<Diagnostic> {
             .iter()
             .filter_map(|node| Some((node.attrs.get("name")?.clone(), node.component.as_str())))
             .collect(),
-        flows: app.flows.iter().map(|flow| flow.name.as_str()).collect(),
+        flows: app
+            .flow_files()
+            .flat_map(|(_, flows)| flows)
+            .map(|flow| flow.name.as_str())
+            .collect(),
         resources: app
             .resources
             .iter()
@@ -289,64 +293,126 @@ fn validate(app: &App, registry: &Registry) -> Vec<Diagnostic> {
             .collect(),
     };
     let mut diagnostics = model.nodes(&app.configs, Role::Config, "configs");
-    if app.flows.is_empty() {
-        diagnostics.push(Diagnostic::new("no-flows", "Add at least one flow.").at(Key("flows")));
+    if model.flows.is_empty() {
+        diagnostics.push(Diagnostic::new("no-flows", "Add at least one flow.").at(Key("files")));
     }
-    let mut names = BTreeSet::new();
-    for (index, flow) in app.flows.iter().enumerate() {
-        let mut errors = Vec::new();
-        if !names.insert(&flow.name) {
-            errors.push(
-                Diagnostic::new("duplicate-flow", format!("Duplicate flow `{}`.", flow.name))
-                    .at(Key("name")),
-            );
-        }
-        if flow.steps.is_empty() {
-            errors.push(Diagnostic::new("empty-flow", "Add at least one step.").at(Key("steps")));
-        }
-        match (&flow.kind, &flow.source) {
-            (FlowKind::Flow, Some(source)) => errors.extend(
-                model
-                    .node(source, Role::Source, 0, None)
-                    .into_iter()
-                    .map(|d| d.at(Key("source"))),
-            ),
-            (FlowKind::Flow, None) => errors.push(
-                Diagnostic::new(
-                    "missing-source",
-                    "A flow requires a source. Use kind: private for a source-less flow.",
-                )
-                .at(Key("kind")),
-            ),
-            (_, Some(_)) => errors.push(
-                Diagnostic::new("unexpected-source", "Only kind: flow accepts a source.")
-                    .at(Key("source")),
-            ),
-            (_, None) => {}
-        }
-        if flow.kind == FlowKind::Subflow && !flow.on_error.is_empty() {
-            errors.push(
-                Diagnostic::new(
-                    "unexpected-handler",
-                    "A subflow cannot have an error handler.",
-                )
-                .at(Key("on_error")),
-            );
-        }
-        errors.extend(model.nodes(&flow.steps, Role::Processor, "steps"));
-        for (handler_index, handler) in flow.on_error.iter().enumerate() {
-            errors.extend(
-                model
-                    .nodes(&handler.steps, Role::Processor, "steps")
-                    .into_iter()
-                    .map(|d| d.at(Index(handler_index)).at(Key("on_error"))),
-            );
-        }
-        diagnostics.extend(
-            errors
-                .into_iter()
-                .map(|d| d.at(Index(index)).at(Key("flows"))),
+    if !app.flows.is_empty() && !app.files.is_empty() {
+        diagnostics.push(
+            Diagnostic::new(
+                "flow-layout",
+                "Put all flows in files or in the top-level flows list.",
+            )
+            .at(Key("files")),
         );
+    }
+
+    let mut filenames = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    for (file_index, file) in app.files.iter().enumerate() {
+        if !super::valid_flow_file(&file.name) {
+            diagnostics.push(Diagnostic::new("flow-file-name",
+                "Use a relative .xml path under src/main/mule. The root global.xml is reserved for configuration.")
+                .at(Key("fileName")).at(Index(file_index)).at(Key("files")));
+        }
+        if !filenames.insert(file.name.to_ascii_lowercase()) {
+            diagnostics.push(
+                Diagnostic::new(
+                    "duplicate-flow-file",
+                    format!("Duplicate flow file `{}`.", file.name),
+                )
+                .at(Key("fileName"))
+                .at(Index(file_index))
+                .at(Key("files")),
+            );
+        }
+        if file.flows.is_empty() {
+            diagnostics.push(
+                Diagnostic::new("empty-flow-file", "Add at least one flow to this file.")
+                    .at(Key("flows"))
+                    .at(Index(file_index))
+                    .at(Key("files")),
+            );
+        }
+    }
+    for (file_index, file) in app.files.iter().enumerate() {
+        let conflict = Path::new(&file.name)
+            .ancestors()
+            .skip(1)
+            .filter_map(Path::to_str)
+            .map(str::to_ascii_lowercase)
+            .any(|path| path == "global.xml" || filenames.contains(&path));
+        if conflict {
+            diagnostics.push(
+                Diagnostic::new(
+                    "flow-file-conflict",
+                    "A parent directory is already a Mule XML file.",
+                )
+                .at(Key("fileName"))
+                .at(Index(file_index))
+                .at(Key("files")),
+            );
+        }
+    }
+    let groups = std::iter::once((None, app.flows.as_slice())).chain(
+        app.files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| (Some(index), file.flows.as_slice())),
+    );
+    for (file_index, flows) in groups {
+        for (index, flow) in flows.iter().enumerate() {
+            let mut errors = Vec::new();
+            if !names.insert(&flow.name) {
+                errors.push(
+                    Diagnostic::new("duplicate-flow", format!("Duplicate flow `{}`.", flow.name))
+                        .at(Key("name")),
+                );
+            }
+            if flow.steps.is_empty() {
+                errors
+                    .push(Diagnostic::new("empty-flow", "Add at least one step.").at(Key("steps")));
+            }
+            if let Some(source) = &flow.source {
+                if flow.kind == FlowKind::Subflow {
+                    errors.push(
+                        Diagnostic::new("unexpected-source", "A subflow cannot have a source.")
+                            .at(Key("source")),
+                    );
+                } else {
+                    errors.extend(
+                        model
+                            .node(source, Role::Source, 0, None)
+                            .into_iter()
+                            .map(|d| d.at(Key("source"))),
+                    );
+                }
+            }
+            if flow.kind == FlowKind::Subflow && !flow.on_error.is_empty() {
+                errors.push(
+                    Diagnostic::new(
+                        "unexpected-handler",
+                        "A subflow cannot have an error handler.",
+                    )
+                    .at(Key("on_error")),
+                );
+            }
+            errors.extend(model.nodes(&flow.steps, Role::Processor, "steps"));
+            for (handler_index, handler) in flow.on_error.iter().enumerate() {
+                errors.extend(
+                    model
+                        .nodes(&handler.steps, Role::Processor, "steps")
+                        .into_iter()
+                        .map(|d| d.at(Index(handler_index)).at(Key("on_error"))),
+                );
+            }
+            diagnostics.extend(errors.into_iter().map(|error| {
+                let error = error.at(Index(index)).at(Key("flows"));
+                match file_index {
+                    Some(file) => error.at(Index(file)).at(Key("files")),
+                    None => error,
+                }
+            }));
+        }
     }
     diagnostics
 }

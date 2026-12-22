@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Read, path::{Component, Path, PathBuf}, io::Write};
 
+pub(super) const STARTER_RUNTIME: &str = "4.13.2";
+
 const RECEIPT: &str = "target/mewl-models.json";
 const LEGACY_RECEIPT: &str = "target/rusty-models.json";
 
@@ -44,7 +46,7 @@ pub(super) fn prepare(project: &Path) -> Result<()> {
     let target = project.join("target");
     fs::create_dir_all(&target)?;
     let workspace = tempfile::tempdir_in(&target)?;
-    super::models::resolve_dependencies(&project, workspace.path(), false)?;
+    super::models::resolve_dependencies(&project, workspace.path())?;
     let models = super::models::cache_dependencies(workspace.path(), None)?;
     ensure!(file_hash(&pom)? == before, "POM changed during preparation. Run mewl prepare again.");
     let mut receipt = tempfile::NamedTempFile::new_in(target)?;
@@ -72,22 +74,79 @@ pub(super) fn verify_artifacts(project: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn add_project_files(project: &Path, files: &mut Map<Vec<u8>>) -> Result<()> {
-    files.insert("pom.xml".into(), fs::read(project.join("pom.xml"))?);
-    let descriptor = project.join("mule-artifact.json");
-    let descriptor = if descriptor.exists() {
-        fs::read(descriptor)?
-    } else {
-        serde_json::to_vec_pretty(&serde_json::json!({ "minMuleVersion": "4.9.0" }))?
-    };
-    files.insert("mule-artifact.json".into(), descriptor);
-    let settings = project.join(".mvn");
-    let mut paths = Vec::new();
-    walk(project, &settings, &mut paths)?;
-    for path in paths {
-        files.insert(relative(project, &path)?, fs::read(&path)?);
+pub(super) fn add_project_defaults(
+    source: Option<&Path>,
+    output: &Path,
+    files: &mut Map<Vec<u8>>,
+) -> Result<()> {
+    const DESCRIPTOR: &str = "mule-artifact.json";
+    const LOGGING: &str = "src/main/resources/log4j2.xml";
+    if !output.join(DESCRIPTOR).exists() {
+        let input = source.map(|project| project.join(DESCRIPTOR)).filter(|path| path.exists());
+        let mut descriptor: serde_json::Value = match input {
+            Some(path) => serde_json::from_slice(&fs::read(path)?)?,
+            None => {
+                let pom = roxmltree::Document::parse(std::str::from_utf8(&files["pom.xml"])?)?;
+                fn child<'a, 'input>(node: roxmltree::Node<'a, 'input>, name: &str) -> Option<roxmltree::Node<'a, 'input>> {
+                    node.children().find(|child| child.is_element() && child.tag_name().name() == name)
+                }
+                let root = pom.root_element();
+                let properties = child(root, "properties");
+                let mule_plugin = child(root, "build").and_then(|build| child(build, "plugins"))
+                    .and_then(|plugins| plugins.children().find(|plugin| {
+                        child(*plugin, "artifactId").and_then(|node| node.text()) == Some("mule-maven-plugin")
+                    }));
+                let runtime_setting = mule_plugin.and_then(|plugin| child(plugin, "configuration"))
+                    .and_then(|configuration| child(configuration, "runtimeVersion"))
+                    .and_then(|node| node.text()).map(str::trim);
+                let runtime = runtime_setting.and_then(|value| {
+                    if let Some(key) = value.strip_prefix("${").and_then(|value| value.strip_suffix('}')) {
+                        return properties.and_then(|properties| child(properties, key)).and_then(|node| node.text());
+                    }
+                    Some(value)
+                }).map(str::trim).filter(|version| {
+                    version.starts_with(|c: char| c.is_ascii_digit())
+                        && version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                });
+                serde_json::json!({"minMuleVersion": runtime.unwrap_or("4.9.0")})
+            }
+        };
+        let descriptor_fields = descriptor.as_object_mut().context("Expected a Mule artifact JSON object")?;
+        descriptor_fields.entry("javaSpecificationVersions").or_insert_with(|| serde_json::json!(["17"]));
+        let properties = descriptor_fields.entry("secureProperties").or_insert_with(|| serde_json::json!([])).as_array_mut()
+            .context("secureProperties must be a JSON array")?;
+        for key in ["mule.key", "anypoint.platform.client_id", "anypoint.platform.client_secret"] {
+            if !properties.iter().any(|property| property.as_str() == Some(key)) {
+                properties.push(key.into());
+            }
+        }
+        let mut bytes = serde_json::to_vec_pretty(&descriptor)?;
+        bytes.push(b'\n');
+        files.insert(DESCRIPTOR.into(), bytes);
+    }
+
+    if !files.contains_key(LOGGING) && !output.join(LOGGING).exists() {
+        let input = source.map(|project| project.join(LOGGING)).filter(|path| path.exists());
+        let bytes = match input {
+            Some(path) => fs::read(path)?,
+            None => include_bytes!("templates/log4j2.xml").to_vec(),
+        };
+        files.insert(LOGGING.into(), bytes);
+    }
+
+    if let Some(project) = source {
+        let mut paths = Vec::new();
+        walk(project, &project.join(".mvn"), &mut paths)?;
+        for path in paths {
+            files.insert(relative(project, &path)?, fs::read(&path)?);
+        }
     }
     Ok(())
+}
+
+pub(super) fn write_generated(output: &Path, files: Map<Vec<u8>>) -> Result<()> {
+    fs::create_dir_all(output).with_context(|| format!("Cannot create {}", output.display()))?;
+    write_into(output, files)
 }
 
 pub(super) fn write_into(output: &Path, files: Map<Vec<u8>>) -> Result<()> {

@@ -239,19 +239,16 @@ fn maven(directory: &Path, arguments: &[&str]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn resolve_dependencies(project: &Path, directory: &Path, refresh: bool) -> Result<()> {
+pub(super) fn resolve_dependencies(project: &Path, directory: &Path) -> Result<()> {
     let output = format!("-DoutputDirectory={}", directory.display());
     let goal = format!("{MAVEN_PLUGIN}:copy-dependencies");
-    let mut args = vec![
+    let args = [
         goal.as_str(),
         output.as_str(),
         "-Dmdep.useRepositoryLayout=true",
         "-DincludeScope=runtime",
         "-DincludeTypes=jar",
     ];
-    if refresh {
-        args.push("-U");
-    }
     maven(project, &args)
 }
 
@@ -494,14 +491,19 @@ pub(super) fn cache_dependencies(
     Ok(keys)
 }
 
-pub(super) fn fetch(name: &str, version: Option<&str>) -> Result<()> {
+pub(super) fn fetch(name: &str, version: &str) -> Result<()> {
     let (group, artifact) = match name.split_once(':') {
         Some((group, artifact)) => (group, artifact.to_owned()),
         None => ("org.mule.connectors", format!("mule-{name}-connector")),
     };
-    let resolved_version = version.unwrap_or("RELEASE");
     ensure!(
-        [group, &artifact, resolved_version].iter().all(|part| {
+        !["LATEST", "RELEASE"]
+            .iter()
+            .any(|alias| alias.eq_ignore_ascii_case(version)),
+        "Provide a specific connector version, such as 1.10.3"
+    );
+    ensure!(
+        [group, &artifact, version].iter().all(|part| {
             part.starts_with(|c: char| c.is_ascii_alphanumeric())
                 && part
                     .chars()
@@ -522,10 +524,12 @@ pub(super) fn fetch(name: &str, version: Option<&str>) -> Result<()> {
 </project>"#,
         esc(group)?,
         esc(&artifact)?,
-        esc(resolved_version)?
+        esc(version)?
     );
     fs::write(project.path().join("pom.xml"), pom)?;
-    resolve_dependencies(project.path(), &dependencies, version.is_none())?;
+    resolve_dependencies(project.path(), &dependencies)?;
     cache_dependencies(&dependencies, Some((group, &artifact)))?;
+    println!("Model database: {}", home.join("models.sqlite3").display());
+    println!("Review cached models with mewl model");
     Ok(())
 }

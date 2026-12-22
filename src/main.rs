@@ -27,12 +27,15 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Create a sample src/main/mule/application.xml in the current directory.
+    #[command(name = ".")]
+    Init,
     /// Remove this binary or an explicitly selected older prebuilt binary.
     Uninstall { binary: Option<PathBuf> },
     /// Create a starter Maven POM for a new project.
     Plan {
         input: PathBuf,
-        #[arg(long)]
+        #[arg(long, default_value = ".")]
         output: PathBuf,
     },
     /// Resolve the project POM and cache its connector models.
@@ -40,11 +43,8 @@ enum Command {
         #[arg(default_value = ".")]
         project: PathBuf,
     },
-    /// Download and cache a connector. Omit the version to fetch the latest release.
-    Fetch {
-        connector: String,
-        version: Option<String>,
-    },
+    /// Download and cache a specific connector version.
+    Fetch { connector: String, version: String },
     /// Print the JSON model used by the editor.
     Model {
         #[arg(long)]
@@ -79,18 +79,19 @@ enum Command {
         #[arg(long)]
         stdin: bool,
     },
-    /// Write flow XML, global.xml, and resources into an existing project.
+    /// Compatibility command for generating into an existing project.
+    #[command(hide = true)]
     Emit {
         input: PathBuf,
         #[arg(long, default_value = ".")]
         project: PathBuf,
     },
-    /// Generate a new project using a prepared Maven POM.
+    /// Generate Mule project files in the current directory.
     Generate {
         input: PathBuf,
         #[arg(long)]
-        prepared: PathBuf,
-        #[arg(long)]
+        prepared: Option<PathBuf>,
+        #[arg(long, default_value = ".")]
         output: PathBuf,
     },
 }
@@ -169,17 +170,19 @@ struct Node {
     #[serde(default)]
     text: Option<String>,
 }
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum FlowKind {
+    #[default]
+    #[serde(alias = "private")]
     Flow,
-    Private,
     Subflow,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Flow {
     name: String,
+    #[serde(default)]
     kind: FlowKind,
     #[serde(default)]
     source: Option<Node>,
@@ -196,6 +199,14 @@ struct Handler {
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct FlowFile {
+    #[serde(rename = "fileName")]
+    name: String,
+    flows: Vec<Flow>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct App {
     #[serde(default = "default_format_version")]
     format_version: u32,
@@ -204,6 +215,9 @@ struct App {
     version: String,
     #[serde(default)]
     configs: Vec<Node>,
+    #[serde(default)]
+    files: Vec<FlowFile>,
+    #[serde(default)]
     flows: Vec<Flow>,
     #[serde(default)]
     resources: Vec<String>,
@@ -334,13 +348,35 @@ fn local_resource(base: &Path, name: &str) -> Result<Vec<u8>> {
     }
     bail!("Resource {name} was not found in resources/ or the Maven project's src/main/resources/")
 }
+impl App {
+    fn flow_files(&self) -> impl Iterator<Item = (&str, &[Flow])> {
+        std::iter::once(("application.xml", self.flows.as_slice()))
+            .filter(|(_, flows)| !flows.is_empty())
+            .chain(
+                self.files
+                    .iter()
+                    .map(|file| (file.name.as_str(), file.flows.as_slice())),
+            )
+    }
+}
+
+fn valid_flow_file(name: &str) -> bool {
+    name.ends_with(".xml")
+        && !name.eq_ignore_ascii_case("global.xml")
+        && name.split('/').all(|part| {
+            !matches!(part, "" | "." | "..")
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        })
+}
+
 fn compile_validated(a: &App, r: &Registry, base: &Path) -> Result<Map<Vec<u8>>> {
     xml_name(&a.name)?;
-    ensure!(!a.flows.is_empty(), "No flows");
-    let mut fs_names = BTreeSet::new();
-    for f in &a.flows {
-        xml_name(&f.name)?;
-        ensure!(fs_names.insert(f.name.clone()), "Duplicate flow {}", f.name);
+    for (_, flows) in a.flow_files() {
+        for flow in flows {
+            xml_name(&flow.name)?;
+        }
     }
     let mut config_names = BTreeSet::new();
     for c in &a.configs {
@@ -384,59 +420,46 @@ fn compile_validated(a: &App, r: &Registry, base: &Path) -> Result<Map<Vec<u8>>>
             doc(&global, &global_modules, r)?.into_bytes(),
         );
     }
-    let mut used = BTreeSet::new();
-    let mut body = String::new();
-    for f in &a.flows {
-        ensure!(!f.steps.is_empty(), "Empty flow {}", f.name);
-        ensure!(
-            f.kind != FlowKind::Flow || f.source.is_some(),
-            "Flow {} requires source; use private for source-less flow",
-            f.name
-        );
-        ensure!(
-            f.kind == FlowKind::Flow || f.source.is_none(),
-            "Source prohibited in {}",
-            f.name
-        );
-        ensure!(
-            f.kind != FlowKind::Subflow || f.on_error.is_empty(),
-            "Subflow cannot have an error handler"
-        );
-        let tag = if f.kind == FlowKind::Subflow {
-            "sub-flow"
-        } else {
-            "flow"
-        };
-        body.push_str(&format!("<{tag} name=\"{}\">\n", esc(&f.name)?));
-        if let Some(n) = &f.source {
-            body.push_str(&node_xml(n, &mut used)?);
-        }
-        for n in &f.steps {
-            body.push_str(&node_xml(n, &mut used)?);
-        }
-        if !f.on_error.is_empty() {
-            body.push_str("<error-handler>\n");
-            for h in &f.on_error {
-                let tag = match h.strategy.as_str() {
-                    "continue" => "on-error-continue",
-                    "propagate" => "on-error-propagate",
-                    _ => bail!("Unknown error strategy"),
-                };
-                ensure!(!h.steps.is_empty(), "Empty error handler");
-                body.push_str(&format!("<{tag} type=\"{}\">\n", esc(&h.error_type)?));
-                for n in &h.steps {
-                    body.push_str(&node_xml(n, &mut used)?);
-                }
-                body.push_str(&format!("</{tag}>\n"));
+    for (name, flows) in a.flow_files() {
+        let mut used = BTreeSet::new();
+        let mut body = String::new();
+        for f in flows {
+            let tag = if f.kind == FlowKind::Subflow {
+                "sub-flow"
+            } else {
+                "flow"
+            };
+            body.push_str(&format!("<{tag} name=\"{}\">\n", esc(&f.name)?));
+            if let Some(n) = &f.source {
+                body.push_str(&node_xml(n, &mut used)?);
             }
-            body.push_str("</error-handler>\n");
+            for n in &f.steps {
+                body.push_str(&node_xml(n, &mut used)?);
+            }
+            if !f.on_error.is_empty() {
+                body.push_str("<error-handler>\n");
+                for h in &f.on_error {
+                    let tag = match h.strategy.as_str() {
+                        "continue" => "on-error-continue",
+                        "propagate" => "on-error-propagate",
+                        _ => bail!("Unknown error strategy"),
+                    };
+                    ensure!(!h.steps.is_empty(), "Empty error handler");
+                    body.push_str(&format!("<{tag} type=\"{}\">\n", esc(&h.error_type)?));
+                    for n in &h.steps {
+                        body.push_str(&node_xml(n, &mut used)?);
+                    }
+                    body.push_str(&format!("</{tag}>\n"));
+                }
+                body.push_str("</error-handler>\n");
+            }
+            body.push_str(&format!("</{tag}>\n"));
         }
-        body.push_str(&format!("</{tag}>\n"));
+        files.insert(
+            format!("src/main/mule/{name}"),
+            doc(&body, &used, r)?.into_bytes(),
+        );
     }
-    files.insert(
-        "src/main/mule/application.xml".into(),
-        doc(&body, &used, r)?.into_bytes(),
-    );
     for (name, bytes) in &files {
         if name.ends_with(".xml") {
             roxmltree::Document::parse(std::str::from_utf8(bytes)?)
@@ -469,27 +492,87 @@ fn starter_pom(app: &App, registry: &Registry, files: &Map<Vec<u8>>) -> Result<S
             .and_then(|module| module.dependency.as_ref())
         {
             if coordinates.insert((&dep.group, &dep.artifact)) {
-                dependencies.push_str(&format!("    <dependency><groupId>{}</groupId><artifactId>{}</artifactId><version>{}</version><classifier>mule-plugin</classifier></dependency>\n",
-                    esc(&dep.group)?, esc(&dep.artifact)?, esc(&dep.version)?));
+                dependencies.push_str(&format!(
+                    "    <dependency>\n      <groupId>{}</groupId>\n      <artifactId>{}</artifactId>\n      <version>{}</version>\n      <classifier>mule-plugin</classifier>\n    </dependency>\n",
+                    esc(&dep.group)?, esc(&dep.artifact)?, esc(&dep.version)?
+                ));
             }
         }
     }
     Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
-<project xmlns="http://maven.apache.org/POM/4.0.0">
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
-  <groupId>{}</groupId><artifactId>{}</artifactId><version>{}</version>
+  <groupId>{group}</groupId>
+  <artifactId>{name}</artifactId>
+  <version>{version}</version>
   <packaging>mule-application</packaging>
-  <repositories><repository><id>mule-releases</id><url>https://repository.mulesoft.org/nexus/content/repositories/releases/</url></repository><repository><id>anypoint-exchange</id><url>https://maven.anypoint.mulesoft.com/api/v3/maven</url></repository></repositories>
-  <pluginRepositories><pluginRepository><id>mule-releases</id><url>https://repository.mulesoft.org/nexus/content/repositories/releases/</url></pluginRepository></pluginRepositories>
-  <build><plugins><plugin><groupId>org.mule.tools.maven</groupId><artifactId>mule-maven-plugin</artifactId><version>4.4.0</version><extensions>true</extensions></plugin></plugins></build>
+  <name>{name}</name>
+
+  <properties>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+    <mule.maven.plugin.version>4.10.4</mule.maven.plugin.version>
+    <mule.runtime.version>{runtime}</mule.runtime.version>
+  </properties>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-clean-plugin</artifactId>
+        <version>3.1.0</version>
+      </plugin>
+      <plugin>
+        <groupId>org.mule.tools.maven</groupId>
+        <artifactId>mule-maven-plugin</artifactId>
+        <version>${{mule.maven.plugin.version}}</version>
+        <extensions>true</extensions>
+        <configuration>
+          <runtimeVersion>${{mule.runtime.version}}</runtimeVersion>
+          <classifier>mule-application</classifier>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+
+  <repositories>
+    <repository>
+      <id>anypoint-exchange</id>
+      <name>Anypoint Exchange</name>
+      <url>https://maven.anypoint.mulesoft.com/api/v3/maven</url>
+      <layout>default</layout>
+    </repository>
+    <repository>
+      <id>mule-releases</id>
+      <name>MuleSoft Releases Repository</name>
+      <url>https://repository.mulesoft.org/nexus/content/repositories/releases/</url>
+      <layout>default</layout>
+    </repository>
+  </repositories>
+
+  <pluginRepositories>
+    <pluginRepository>
+      <id>mule-releases</id>
+      <name>MuleSoft Releases Repository</name>
+      <url>https://repository.mulesoft.org/nexus/content/repositories/releases/</url>
+      <layout>default</layout>
+      <snapshots>
+        <enabled>false</enabled>
+      </snapshots>
+    </pluginRepository>
+  </pluginRepositories>
+
   <dependencies>
 {dependencies}  </dependencies>
 </project>
 "#,
-        esc(&app.group)?,
-        esc(&app.name)?,
-        esc(&app.version)?
+        group = esc(&app.group)?,
+        name = esc(&app.name)?,
+        version = esc(&app.version)?,
+        runtime = project::STARTER_RUNTIME,
     ))
 }
 
@@ -588,18 +671,49 @@ fn input_base(input: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
+fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> {
+    let source = prepared.or_else(|| output.join("pom.xml").is_file().then_some(output));
+    let app = load(input)?;
+    let registry = models::registry(source)?;
+    let mut files = lint::checked_compile(&app, &registry, input_base(input))?;
+    let pom = match source {
+        Some(project) => fs::read(project.join("pom.xml"))?,
+        None => starter_pom(&app, &registry, &files)?.into_bytes(),
+    };
+    files.insert("pom.xml".into(), pom);
+    project::add_project_defaults(source, output, &mut files)?;
+    project::write_generated(output, files)?;
+    println!("Generated Mule project files in {}", output.display());
+    Ok(())
+}
+
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::Init => {
+            let path = "src/main/mule/application.xml";
+            project::write_into(
+                Path::new("."),
+                Map::from([(
+                    path.into(),
+                    include_bytes!("templates/application.xml").to_vec(),
+                )]),
+            )?;
+            println!("Sample Mule flow at {path}");
+            Ok(())
+        }
+
         Command::Uninstall { binary } => uninstall::run(binary),
         Command::Plan { input, output } => {
             let registry = models::registry(None)?;
             let app = load(&input)?;
             let files = lint::checked_compile(&app, &registry, input_base(&input))?;
             let pom = starter_pom(&app, &registry, &files)?;
-            project::write_new(&output, Map::from([("pom.xml".into(), pom.into_bytes())]))
+            project::write_generated(&output, Map::from([("pom.xml".into(), pom.into_bytes())]))?;
+            println!("Starter POM at {}", output.join("pom.xml").display());
+            Ok(())
         }
         Command::Prepare { project } => project::prepare(&project),
-        Command::Fetch { connector, version } => models::fetch(&connector, version.as_deref()),
+        Command::Fetch { connector, version } => models::fetch(&connector, &version),
         Command::Model { project } => {
             println!(
                 "{}",
@@ -623,24 +737,11 @@ fn main() -> Result<()> {
             output,
         } => project::restore(&project, &input, &output),
         Command::Inspect { jar, cache } => inspect(&jar, &cache),
-        Command::Emit { input, project } => {
-            let app = load(&input)?;
-            let registry = models::registry(Some(&project))?;
-            let files = lint::checked_compile(&app, &registry, input_base(&input))?;
-            project::verify_artifacts(&project)?;
-            project::write_into(&project, files)
-        }
+        Command::Emit { input, project } => generate(&input, Some(&project), &project),
         Command::Generate {
             input,
             prepared,
             output,
-        } => {
-            let app = load(&input)?;
-            let registry = models::registry(Some(&prepared))?;
-            let mut files = lint::checked_compile(&app, &registry, input_base(&input))?;
-            project::verify_artifacts(&prepared)?;
-            project::add_project_files(&prepared, &mut files)?;
-            project::write_new(&output, files)
-        }
+        } => generate(&input, prepared.as_deref(), &output),
     }
 }

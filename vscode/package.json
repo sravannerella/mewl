@@ -3,7 +3,7 @@
   "displayName": "Mewl",
   "publisher": "sravan-nerella",
   "description": "Validate and complete Mule YAML with Mewl connector models.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "engines": {
     "vscode": "^1.85.0"
   },

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Configuration status="WARN">
+  <Appenders>
+    <Console name="Console" target="SYSTEM_OUT">
+      <PatternLayout pattern="%d{ISO8601} %-5level [%X{correlationId}] %msg%n"/>
+    </Console>
+  </Appenders>
+  <Loggers>
+    <!-- Never enable wire, payload, or connector debug logging with credentials. -->
+    <Logger name="org.mule.service.http" level="WARN"/>
+    <Logger name="org.mule.extension.stripe" level="OFF"/>
+    <Root level="INFO">
+      <AppenderRef ref="Console"/>
+    </Root>
+  </Loggers>
+</Configuration>

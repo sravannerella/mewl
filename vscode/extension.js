@@ -6,7 +6,7 @@ const { isMap, isPair, parseDocument, visit } = require("yaml");
 
 function isApplication(document) {
   return document.uri.scheme === "file" && document.languageId === "yaml" &&
-    /^(?:format_version|flows)\s*:/m.test(document.getText());
+    /^(?:format_version|flows|files)\s*:/m.test(document.getText());
 }
 
 function cli(document, args, source, callback) {

@@ -19,44 +19,48 @@ configs:
           host: "${http.host}"
           port: "${http.port}"
 
-flows:
-  - name: greeting
-    kind: flow
-    source:
-      component: http:listener
-      parameters:
-        config-ref: http-config
-        path: /hello
-    steps:
-      - component: core:flow-ref
-        parameters:
-          name: private-work
+files:
+  - fileName: greeting-api.xml
+    flows:
+      - name: greeting
+        kind: flow
+        source:
+          component: http:listener
+          parameters:
+            config-ref: http-config
+            path: /hello
+        steps:
+          - component: core:flow-ref
+            parameters:
+              name: greet
 
-  - name: private-work
-    kind: private
-    steps:
-      - component: core:flow-ref
-        parameters:
-          name: normalize
-    on_error:
-      - strategy: propagate
-        error_type: ANY
+  - fileName: implementation/get-health.xml
+    flows:
+      - name: greet
+        kind: flow
+        steps:
+          - component: core:flow-ref
+            parameters:
+              name: normalize
+        on_error:
+          - strategy: propagate
+            error_type: ANY
+            steps:
+              - component: core:logger
+                parameters:
+                  level: ERROR
+                  message: "#[error.description]"
+
+      - name: normalize
+        kind: subflow
         steps:
           - component: core:logger
             parameters:
-              level: ERROR
-              message: "#[error.description]"
-
-  - name: normalize
-    kind: subflow
-    steps:
-      - component: core:logger
-        parameters:
-          message: "A & B"
-      - component: ee:transform
-        children:
-          - component: ee:message
+              message: "A & B"
+          - component: ee:transform
             children:
-              - component: ee:set-payload
-                parameters:
-                  resource: dw/normalize.dwl
+              - component: ee:message
+                children:
+                  - component: ee:set-payload
+                    parameters:
+                      resource: dw/normalize.dwl
