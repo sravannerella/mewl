@@ -136,7 +136,7 @@ pub(super) fn add_project_defaults(
     Ok(())
 }
 
-pub(super) fn add_logging_default(
+fn add_logging_default(
     source: Option<&Path>,
     output: &Path,
     files: &mut Map<Vec<u8>>,
@@ -488,72 +488,50 @@ pub(super) fn reverse(project: &Path, output: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn has_mule_xml(project: &Path) -> Result<bool> {
+    let mut paths = Vec::new();
+    regular_files(&project.join("src/main/mule"), &mut paths)?;
+    Ok(paths.iter().any(|path| path.extension().is_some_and(|ext| ext == "xml")))
+}
+
 pub(super) fn init(project: &Path) -> Result<()> {
     let project = project.canonicalize()?;
-    let mut mule_paths = Vec::new();
-    walk(&project, &project.join("src/main/mule"), &mut mule_paths)?;
-    let existing_xml = mule_paths.iter().any(|path| path.extension().is_some_and(|ext| ext == "xml"));
-    let has_pom = project.join("pom.xml").is_file();
-    let has_descriptor = project.join("mule-artifact.json").is_file();
-    if !existing_xml && !has_pom && !has_descriptor {
+    if !has_mule_xml(&project)? {
         let name = "application.yaml";
         if !project.join(name).exists() {
             write_into(&project, Map::from([(
                 name.into(),
                 include_bytes!("templates/application.yaml").to_vec(),
             )]))?;
-            println!("Created {name}. Run mewl generate {name} to create the Mule project.");
-        } else {
-            println!("{name} is ready. Run mewl generate {name} to create the Mule project.");
+            println!("Created {name}");
         }
-        return Ok(());
-    }
-    let mut pending = Map::new();
-    add_logging_default(None, &project, &mut pending)?;
-    if existing_xml && has_pom {
-        prepare(&project)?;
-        let mut files = project_files(&project)?;
-        let registry = super::models::registry(Some(&project))?;
-        let (path, yaml) = match super::import::application(&project, &files, &registry) {
-            Ok(app) => ("application.yaml", serde_yaml::to_string(&app)?.into_bytes()),
-            Err(error) => {
-                eprintln!("Using the structural YAML format to preserve the project: {error:#}");
-                files.extend(pending.clone());
-                ("application.snapshot.yaml", snapshot(&files)?.0)
-            }
-        };
-        let target = project.join(path);
-        let name = if path == "application.yaml" && target.exists() && fs::read(&target)? != yaml {
-            "application.imported.yaml"
-        } else {
-            path
-        };
-        pending.insert(name.into(), yaml);
-        write_into(&project, pending)?;
-        println!("Exported Mule YAML to {name}");
+        println!("Run mewl generate {name} to create the Mule project.");
         return Ok(());
     }
 
-    if !existing_xml && !project.join("application.yaml").exists() {
-        let yaml = include_bytes!("../sample/application.yaml");
-        let app = serde_yaml::from_slice(yaml)?;
-        let resources = Map::from([(
-            "src/main/resources/dw/healthcheck.dwl".into(),
-            include_bytes!("../sample/src/main/resources/dw/healthcheck.dwl").to_vec(),
-        )]);
-        for (name, bytes) in super::render_application(&app, &super::models::builtins(), resources)? {
-            if !project.join(&name).exists() {
-                pending.insert(name, bytes);
-            }
+    if !project.join("pom.xml").is_file() {
+        println!("Add a pom.xml to export the existing Mule XML.");
+        return Ok(());
+    }
+
+    prepare(&project)?;
+    let files = project_files(&project)?;
+    let registry = super::models::registry(Some(&project))?;
+    let (path, yaml) = match super::import::application(&project, &files, &registry) {
+        Ok(app) => ("application.yaml", serde_yaml::to_string(&app)?.into_bytes()),
+        Err(error) => {
+            eprintln!("Using the structural YAML format to preserve the project: {error:#}");
+            ("application.snapshot.yaml", snapshot(&files)?.0)
         }
-        pending.insert("application.yaml".into(), yaml.to_vec());
-    }
-    write_into(&project, pending)?;
-    if existing_xml {
-        println!("Log4j configuration is ready. Add a pom.xml to export the existing Mule XML.");
+    };
+    let target = project.join(path);
+    let name = if path == "application.yaml" && target.exists() && fs::read(&target)? != yaml {
+        "application.imported.yaml"
     } else {
-        println!("Starter Mule YAML, XML, and resources are ready");
-    }
+        path
+    };
+    write_into(&project, Map::from([(name.into(), yaml)]))?;
+    println!("Exported Mule YAML to {name}");
     Ok(())
 }
 

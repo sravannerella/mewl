@@ -114,7 +114,7 @@ fn select(db: &Connection, key: &ModelKey, prefix: &str, replace: bool) -> Resul
     Ok(())
 }
 
-pub(super) fn builtins() -> Registry {
+fn builtins() -> Registry {
     let rule = |role, required: &[&str], optional: &[&str], children: &[&str]| Rule {
         role,
         required: required.iter().map(|s| s.to_string()).collect(),

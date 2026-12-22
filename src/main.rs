@@ -761,13 +761,16 @@ fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> 
     }
     let app = serde_yaml::from_value(yaml).context("Invalid Mule application YAML")?;
     let registry = models::registry(source)?;
-    if let Some(project) = project {
-        let references = project::references(&project, &app, &registry)?;
-        lint::check(&app, &registry, Some(&references))?;
-        let files = render_application(&app, &registry, Map::new())?;
-        let updated = project::update_xml(&project, files)?;
-        println!("Updated {updated} Mule XML files in {}", project.display());
-        return Ok(());
+    match project {
+        Some(project) if project::has_mule_xml(&project)? => {
+            let references = project::references(&project, &app, &registry)?;
+            lint::check(&app, &registry, Some(&references))?;
+            let files = render_application(&app, &registry, Map::new())?;
+            let updated = project::update_xml(&project, files)?;
+            println!("Updated {updated} Mule XML files in {}", project.display());
+            return Ok(());
+        }
+        _ => {}
     }
     let mut files = lint::checked_compile(&app, &registry, input_base(input))?;
     let pom = match source {
