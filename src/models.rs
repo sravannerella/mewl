@@ -114,7 +114,7 @@ fn select(db: &Connection, key: &ModelKey, prefix: &str, replace: bool) -> Resul
     Ok(())
 }
 
-fn builtins() -> Registry {
+pub(super) fn builtins() -> Registry {
     let rule = |role, required: &[&str], optional: &[&str], children: &[&str]| Rule {
         role,
         required: required.iter().map(|s| s.to_string()).collect(),
@@ -153,6 +153,10 @@ fn builtins() -> Registry {
                     "mule.xsd",
                     Map::from([
                         ("logger".into(), logger),
+                        (
+                            "configuration-properties".into(),
+                            rule(Role::Config, &["file"], &["encoding"], &[]),
+                        ),
                         (
                             "flow-ref".into(),
                             rule(Role::Processor, &["name"], &["target", "targetValue"], &[]),

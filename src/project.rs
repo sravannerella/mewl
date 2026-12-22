@@ -305,20 +305,82 @@ fn project_files(project:&Path)->Result<Map<Vec<u8>>>{
 fn mule_xml(name:&str)->bool{
     (name.starts_with("src/main/mule/")||name.starts_with("src/test/munit/"))&&name.ends_with(".xml")
 }
-pub(super) fn reverse(project:&Path,output:&Path)->Result<()>{
-    let files=project_files(project)?;
-    let source_files=files.iter().map(|(k,v)|(k.clone(),digest(v))).collect();
-    let mut xml_files=Map::new();
-    for (name,bytes) in files.iter().filter(|(n,_)|mule_xml(n)){
-        let nodes=parse_xml(bytes).with_context(||format!("Reverse failed: {name}"))?;
-        xml_files.insert(name.clone(),Snapshot{sha256:digest(bytes),nodes});
+fn snapshot(files: &Map<Vec<u8>>) -> Result<(Vec<u8>, usize)> {
+    let source_files = files.iter().map(|(name, bytes)| (name.clone(), digest(bytes))).collect();
+    let mut xml_files = Map::new();
+    for (name, bytes) in files.iter().filter(|(name, _)| mule_xml(name)) {
+        let nodes = parse_xml(bytes).with_context(|| format!("Reverse failed: {name}"))?;
+        xml_files.insert(name.clone(), Snapshot { sha256: digest(bytes), nodes });
     }
-    ensure!(!xml_files.is_empty(),"No Mule XML found");
-    ensure!(!output.exists(),"YAML already exists");
-    let manifest=Manifest{format:"mewl-roundtrip-v1".into(),source_files,xml_files};
-    fs::write(output,serde_yaml::to_string(&manifest)?)?;
-    println!("Exported {} XML documents.",manifest.xml_files.len());Ok(())
+    let count = xml_files.len();
+    ensure!(count != 0, "No Mule XML found");
+    let manifest = Manifest { format: "mewl-roundtrip-v1".into(), source_files, xml_files };
+    Ok((serde_yaml::to_string(&manifest)?.into_bytes(), count))
 }
+
+pub(super) fn reverse(project: &Path, output: &Path) -> Result<()> {
+    let (yaml, count) = snapshot(&project_files(project)?)?;
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(output)
+        .with_context(|| format!("Cannot create {}", output.display()))?;
+    file.write_all(&yaml)?;
+    println!("Exported {count} XML documents.");
+    Ok(())
+}
+
+pub(super) fn init(project: &Path) -> Result<()> {
+    let project = project.canonicalize()?;
+    let mut mule_paths = Vec::new();
+    walk(&project, &project.join("src/main/mule"), &mut mule_paths)?;
+    let existing_xml = mule_paths.iter().any(|path| path.extension().is_some_and(|ext| ext == "xml"));
+    let mut pending = Map::new();
+    add_logging_default(None, &project, &mut pending)?;
+    if existing_xml && project.join("pom.xml").is_file() {
+        prepare(&project)?;
+        let mut files = project_files(&project)?;
+        let registry = super::models::registry(Some(&project))?;
+        let (path, yaml) = match super::import::application(&project, &files, &registry) {
+            Ok(app) => ("application.yaml", serde_yaml::to_string(&app)?.into_bytes()),
+            Err(error) => {
+                eprintln!("Using the structural YAML format to preserve the project: {error:#}");
+                files.extend(pending.clone());
+                ("application.snapshot.yaml", snapshot(&files)?.0)
+            }
+        };
+        let target = project.join(path);
+        let name = if path == "application.yaml" && target.exists() && fs::read(&target)? != yaml {
+            "application.imported.yaml"
+        } else {
+            path
+        };
+        pending.insert(name.into(), yaml);
+        write_into(&project, pending)?;
+        println!("Exported Mule YAML to {name}");
+        return Ok(());
+    }
+
+    if !existing_xml && !project.join("application.yaml").exists() {
+        let yaml = include_bytes!("templates/application.yaml");
+        let app = serde_yaml::from_slice(yaml)?;
+        let resources = Map::from([(
+            "src/main/resources/dw/healthcheck.dwl".into(),
+            include_bytes!("../examples/src/main/resources/dw/healthcheck.dwl").to_vec(),
+        )]);
+        for (name, bytes) in super::render_application(&app, &super::models::builtins(), resources)? {
+            if !project.join(&name).exists() {
+                pending.insert(name, bytes);
+            }
+        }
+        pending.insert("application.yaml".into(), yaml.to_vec());
+    }
+    write_into(&project, pending)?;
+    if existing_xml {
+        println!("Log4j configuration is ready. Add a pom.xml to export the existing Mule XML.");
+    } else {
+        println!("Starter Mule YAML, XML, and resources are ready");
+    }
+    Ok(())
+}
+
 pub(super) fn restore(project:&Path,input:&Path,output:&Path)->Result<()>{
     let m:Manifest=load(input)?;
     ensure!(matches!(m.format.as_str(), "mewl-roundtrip-v1" | "rusty-roundtrip-v1" | "mulec-roundtrip-v1"),"Unknown structural YAML format");

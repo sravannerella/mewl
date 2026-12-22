@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod import;
 mod lint;
 mod models;
 mod project;
@@ -16,6 +17,7 @@ mod uninstall;
 
 type Map<T> = BTreeMap<String, T>;
 const CORE: &str = "http://www.mulesoft.org/schema/mule/core";
+const DOC: &str = "http://www.mulesoft.org/schema/mule/documentation";
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const XSD: &str = "http://www.w3.org/2001/XMLSchema";
 
@@ -27,7 +29,7 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Create a sample Mule application XML and default Log4j configuration.
+    /// Scaffold a sample or export YAML from the current Mule project.
     #[command(name = ".")]
     Init,
     /// Remove this binary or an explicitly selected older prebuilt binary.
@@ -159,18 +161,42 @@ struct Parameter {
 struct Registry {
     modules: Map<Module>,
 }
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Documentation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+}
+
+impl Documentation {
+    fn is_empty(&self) -> bool {
+        self.name.is_none() && self.id.is_none()
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Node {
     component: String,
-    #[serde(default, rename = "parameters", alias = "attrs")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(default, skip_serializing_if = "Documentation::is_empty")]
+    documentation: Documentation,
+    #[serde(
+        default,
+        rename = "parameters",
+        alias = "attrs",
+        skip_serializing_if = "Map::is_empty"
+    )]
     attrs: Map<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     children: Vec<Node>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     text: Option<String>,
 }
-#[derive(Debug, Default, Deserialize, PartialEq)]
+#[derive(Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum FlowKind {
     #[default]
@@ -178,26 +204,34 @@ enum FlowKind {
     Flow,
     Subflow,
 }
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Flow {
     name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(default, skip_serializing_if = "Documentation::is_empty")]
+    documentation: Documentation,
     #[serde(default)]
     kind: FlowKind,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<Node>,
     steps: Vec<Node>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     on_error: Vec<Handler>,
 }
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Handler {
     strategy: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(default, skip_serializing_if = "Documentation::is_empty")]
+    documentation: Documentation,
     error_type: String,
     steps: Vec<Node>,
 }
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct FlowFile {
     #[serde(rename = "fileName")]
@@ -205,7 +239,7 @@ struct FlowFile {
     flows: Vec<Flow>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct App {
     #[serde(default = "default_format_version")]
@@ -213,15 +247,15 @@ struct App {
     name: String,
     group: String,
     version: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     configs: Vec<Node>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<FlowFile>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     flows: Vec<Flow>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     resources: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     properties: Vec<String>,
 }
 
@@ -285,6 +319,25 @@ fn default_format_version() -> u32 {
     1
 }
 
+fn documentation_attrs(
+    description: Option<&str>,
+    documentation: &Documentation,
+    used: &mut BTreeSet<String>,
+) -> Result<String> {
+    let mut attrs = String::new();
+    for (key, value) in [
+        ("description", description),
+        ("name", documentation.name.as_deref()),
+        ("id", documentation.id.as_deref()),
+    ] {
+        if let Some(value) = value {
+            used.insert("doc".into());
+            attrs.push_str(&format!(" doc:{key}=\"{}\"", esc(value)?));
+        }
+    }
+    Ok(attrs)
+}
+
 fn node_xml(n: &Node, used: &mut BTreeSet<String>) -> Result<String> {
     let (prefix, element) = split(&n.component)?;
     used.insert(prefix.to_owned());
@@ -293,7 +346,8 @@ fn node_xml(n: &Node, used: &mut BTreeSet<String>) -> Result<String> {
     } else {
         &n.component
     };
-    let attributes = attrs(&n.attrs)?;
+    let attributes =
+        attrs(&n.attrs)? + &documentation_attrs(n.description.as_deref(), &n.documentation, used)?;
     if let Some(text) = &n.text {
         return Ok(format!("<{tag}{attributes}>{}</{tag}>\n", esc(text)?));
     }
@@ -311,6 +365,10 @@ fn doc(body: &str, used: &BTreeSet<String>, reg: &Registry) -> Result<String> {
     let mut loc = format!("{CORE} {CORE}/current/mule.xsd");
     for p in used {
         if p == "core" {
+            continue;
+        }
+        if p == "doc" {
+            ns.push_str(&format!(" xmlns:doc=\"{DOC}\""));
             continue;
         }
         xml_name(p)?;
@@ -334,7 +392,10 @@ fn local_resource(base: &Path, name: &str) -> Result<Vec<u8>> {
         .ancestors()
         .find(|directory| directory.join("pom.xml").is_file())
         .map(|directory| directory.join("src/main/resources"));
-    for root in std::iter::once(base.join("resources")).chain(maven_resources) {
+    for root in [base.join("resources"), base.join("src/main/resources")]
+        .into_iter()
+        .chain(maven_resources)
+    {
         let file = match root.join(rel).canonicalize() {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -380,6 +441,9 @@ fn compile_validated(a: &App, r: &Registry, base: &Path) -> Result<Map<Vec<u8>>>
     }
     let mut config_names = BTreeSet::new();
     for c in &a.configs {
+        if c.component == "core:configuration-properties" {
+            continue;
+        }
         let name = c.attrs.get("name").context("Config needs name")?;
         xml_name(name)?;
         ensure!(
@@ -397,20 +461,12 @@ fn compile_validated(a: &App, r: &Registry, base: &Path) -> Result<Map<Vec<u8>>>
             );
         }
     }
+    render_application(a, r, files)
+}
+
+fn render_application(a: &App, r: &Registry, mut files: Map<Vec<u8>>) -> Result<Map<Vec<u8>>> {
     let mut global_modules = BTreeSet::new();
     let mut global = String::new();
-    for property in &a.properties {
-        ensure!(
-            property.ends_with(".yaml")
-                || property.ends_with(".yml")
-                || property.ends_with(".properties"),
-            "Unsupported properties file: {property}"
-        );
-        global.push_str(&format!(
-            "<configuration-properties file=\"{}\"/>\n",
-            esc(property)?
-        ));
-    }
     for c in &a.configs {
         global.push_str(&node_xml(c, &mut global_modules)?);
     }
@@ -429,7 +485,12 @@ fn compile_validated(a: &App, r: &Registry, base: &Path) -> Result<Map<Vec<u8>>>
             } else {
                 "flow"
             };
-            body.push_str(&format!("<{tag} name=\"{}\">\n", esc(&f.name)?));
+            let description =
+                documentation_attrs(f.description.as_deref(), &f.documentation, &mut used)?;
+            body.push_str(&format!(
+                "<{tag} name=\"{}\"{description}>\n",
+                esc(&f.name)?
+            ));
             if let Some(n) = &f.source {
                 body.push_str(&node_xml(n, &mut used)?);
             }
@@ -445,7 +506,12 @@ fn compile_validated(a: &App, r: &Registry, base: &Path) -> Result<Map<Vec<u8>>>
                         _ => bail!("Unknown error strategy"),
                     };
                     ensure!(!h.steps.is_empty(), "Empty error handler");
-                    body.push_str(&format!("<{tag} type=\"{}\">\n", esc(&h.error_type)?));
+                    let description =
+                        documentation_attrs(h.description.as_deref(), &h.documentation, &mut used)?;
+                    body.push_str(&format!(
+                        "<{tag} type=\"{}\"{description}>\n",
+                        esc(&h.error_type)?
+                    ));
                     for n in &h.steps {
                         body.push_str(&node_xml(n, &mut used)?);
                     }
@@ -689,21 +755,7 @@ fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> 
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Init => {
-            let directory = Path::new(".");
-            let application = "src/main/mule/application.xml";
-            let mut files = Map::new();
-            if !directory.join(application).exists() {
-                files.insert(
-                    application.into(),
-                    include_bytes!("templates/application.xml").to_vec(),
-                );
-            }
-            project::add_logging_default(None, directory, &mut files)?;
-            project::write_into(directory, files)?;
-            println!("Starter Mule XML and Log4j configuration are ready under src/main");
-            Ok(())
-        }
+        Command::Init => project::init(Path::new(".")),
 
         Command::Uninstall { binary } => uninstall::run(binary),
         Command::Plan { input, output } => {

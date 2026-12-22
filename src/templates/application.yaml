@@ -1,0 +1,30 @@
+format_version: 1
+name: sample
+group: com.example
+version: "1.0.0"
+
+resources:
+  - dw/healthcheck.dwl
+
+files:
+  - fileName: application.xml
+    flows:
+      - name: sample
+        description: Run the sample health check.
+        steps:
+          - component: core:flow-ref
+            parameters:
+              name: health-implementation
+
+  - fileName: implementation/get-health.xml
+    flows:
+      - name: health-implementation
+        description: Return the application's health status.
+        steps:
+          - component: ee:transform
+            children:
+              - component: ee:message
+                children:
+                  - component: ee:set-payload
+                    parameters:
+                      resource: dw/healthcheck.dwl

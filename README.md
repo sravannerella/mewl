@@ -14,7 +14,7 @@ Run these commands from your Mule project directory. Replace `greeting.yaml` wit
 
 | Step | Command | Result |
 | --- | --- | --- |
-| Optional starter files | `mewl .` | Creates `src/main/mule/application.xml` and `src/main/resources/log4j2.xml` where missing. |
+| Start or import a project | `mewl .` | Creates the health check starter, or resolves an existing Mule project’s POM and exports its XML to YAML. |
 | 1. Fetch a connector | `mewl fetch http 1.10.3` | Downloads the specified version and prints the SQLite model location. The version is required. |
 | 2. Create a POM | `mewl plan greeting.yaml` | Writes a formatted `pom.xml` in the current directory. Skip this step if you already have a POM. |
 | 3. Prepare the project | `mewl prepare` | Caches the versions resolved from the current POM. Run it again after changing Maven dependencies, parents, or active profiles. |
@@ -39,7 +39,15 @@ files:
               message: Hello
 ```
 
-A flow can omit `source`. Use `kind: subflow` for a Mule subflow. Mewl writes global configurations to `global.xml` and loads declared property files from `src/main/resources`.
+A flow can omit `source`. Use `kind: subflow` for a Mule subflow. Add an optional `description` to a flow, component, or error handler to emit `doc:description`.
+
+List files under `resources` to copy them into `src/main/resources`. Use the `config/` subdirectory for configuration files. To load a property file, declare `core:configuration-properties` under `configs` and set its `file` parameter. The `resources` and legacy `properties` lists copy files without adding XML to `global.xml`.
+
+## Import an existing project
+
+Run `mewl .` from the directory with `pom.xml` and `src/main/mule`. Maven resolves the POM’s connector versions and Mewl exports supported XML to `application.yaml`. If that filename contains different YAML, Mewl writes `application.imported.yaml`. To regenerate an edited import into a separate directory, run `mewl generate application.yaml --prepared . --output regenerated` with the exported filename.
+
+For XML beyond the flow DSL, Mewl exports `application.snapshot.yaml` to preserve its structure. Use `mewl restore . application.snapshot.yaml --output restored` to write an edited snapshot to a new project.
 
 New projects include `mule-artifact.json` with Java 17 and secure property names, plus the default `src/main/resources/log4j2.xml`. The starter POM uses the Mule runtime and plugin versions from the sample. Configure your deployment target and supply secret values outside version control.
 
