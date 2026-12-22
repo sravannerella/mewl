@@ -77,7 +77,7 @@ impl Model<'_> {
             Err(error) => {
                 return vec![Diagnostic::new(
                     "unknown-component",
-                    format!("{error}. Load its model with rusty fetch or rusty prepare."),
+                    format!("{error}. Load its model with mewl fetch or mewl prepare."),
                 )
                 .at(Key("component"))]
             }

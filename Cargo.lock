@@ -507,7 +507,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rusty"
+name = "mewl"
 version = "0.2.0"
 dependencies = [
  "anyhow",

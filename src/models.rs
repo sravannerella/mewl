@@ -1,6 +1,6 @@
 use super::{esc, read_jar, Dependency, Map, Module, Registry, Role, Rule, CORE};
 use anyhow::{bail, ensure, Context, Result};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -36,14 +36,32 @@ enum Loader {
 }
 
 fn home() -> Result<PathBuf> {
-    let path = match env::var_os("RUSTY_HOME") {
+    let path = match env::var_os("MEWL_HOME") {
         Some(path) => PathBuf::from(path),
-        None => dirs::data_local_dir()
-            .context("Set RUSTY_HOME to a writable data directory")?
-            .join("rusty"),
+        None => {
+            let data =
+                dirs::data_local_dir().context("Set MEWL_HOME to a writable data directory")?;
+            let current = data.join("mewl");
+            let legacy = data.join("rusty");
+            if !current.join("models.sqlite3").exists() && is_legacy_cache(&legacy) {
+                legacy
+            } else {
+                current
+            }
+        }
     };
     fs::create_dir_all(&path)?;
     Ok(path.canonicalize()?)
+}
+
+fn is_legacy_cache(directory: &Path) -> bool {
+    Connection::open_with_flags(directory.join("models.sqlite3"), OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .and_then(|db| {
+            db.prepare("SELECT format, group_id, artifact, version, sha, prefix, module, extension_model, xsd FROM models LIMIT 0")?;
+            db.prepare("SELECT format, prefix, group_id, artifact, version, sha FROM selected_models LIMIT 0")?;
+            Ok(())
+        })
+        .is_ok()
 }
 
 fn database(home: &Path) -> Result<Connection> {
@@ -197,7 +215,7 @@ pub(super) fn registry(project: Option<&Path>) -> Result<Registry> {
     for key in keys {
         let (prefix, module) = cached(&db, &key)?.with_context(|| {
             format!(
-                "Missing model for {}:{}:{}. Run rusty prepare or rusty fetch again.",
+                "Missing model for {}:{}:{}. Run mewl prepare or mewl fetch again.",
                 key.group, key.artifact, key.version
             )
         })?;
@@ -498,7 +516,7 @@ pub(super) fn fetch(name: &str, version: Option<&str>) -> Result<()> {
     let pom = format!(
         r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
-  <groupId>dev.rusty</groupId><artifactId>fetch</artifactId><version>1</version>
+  <groupId>dev.mewl</groupId><artifactId>fetch</artifactId><version>1</version>
   <repositories><repository><id>mule-releases</id><url>https://repository.mulesoft.org/nexus/content/repositories/releases/</url></repository><repository><id>anypoint-exchange</id><url>https://maven.anypoint.mulesoft.com/api/v3/maven</url></repository></repositories>
   <dependencies><dependency><groupId>{}</groupId><artifactId>{}</artifactId><version>{}</version><classifier>mule-plugin</classifier></dependency></dependencies>
 </project>"#,

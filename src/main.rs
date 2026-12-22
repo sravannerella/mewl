@@ -12,6 +12,7 @@ use std::{
 mod lint;
 mod models;
 mod project;
+mod uninstall;
 
 type Map<T> = BTreeMap<String, T>;
 const CORE: &str = "http://www.mulesoft.org/schema/mule/core";
@@ -26,6 +27,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Remove this binary or an explicitly selected older prebuilt binary.
+    Uninstall { binary: Option<PathBuf> },
     /// Create a starter Maven POM for a new project.
     Plan {
         input: PathBuf,
@@ -63,7 +66,7 @@ enum Command {
     /// Inspect a local connector JAR.
     Inspect {
         jar: PathBuf,
-        #[arg(long, default_value = ".rusty/cache")]
+        #[arg(long, default_value = ".mewl/cache")]
         cache: PathBuf,
     },
     /// Validate YAML against the cached connector models.
@@ -587,6 +590,7 @@ fn input_base(input: &Path) -> &Path {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::Uninstall { binary } => uninstall::run(binary),
         Command::Plan { input, output } => {
             let registry = models::registry(None)?;
             let app = load(&input)?;

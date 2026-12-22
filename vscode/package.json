@@ -1,8 +1,8 @@
 {
-  "name": "rusty-mule",
-  "displayName": "Rusty",
+  "name": "mewl",
+  "displayName": "Mewl",
   "publisher": "sravan-nerella",
-  "description": "Validate and complete Mule YAML with Rusty connector models.",
+  "description": "Validate and complete Mule YAML with Mewl connector models.",
   "version": "0.2.0",
   "engines": {
     "vscode": "^1.85.0"
@@ -26,18 +26,18 @@
   "contributes": {
     "commands": [
       {
-        "command": "rusty.refresh",
-        "title": "Rusty: Refresh Diagnostics"
+        "command": "mewl.refresh",
+        "title": "Mewl: Refresh Diagnostics"
       }
     ],
     "configuration": {
-      "title": "Rusty",
+      "title": "Mewl",
       "properties": {
-        "rusty.executable": {
+        "mewl.executable": {
           "type": "string",
-          "default": "rusty",
+          "default": "mewl",
           "scope": "resource",
-          "description": "Path to the Rusty executable, or its name on PATH."
+          "description": "Path to the Mewl executable, or its name on PATH."
         }
       }
     }

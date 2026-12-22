@@ -1,10 +1,10 @@
-# Rusty for VS Code
+# Mewl for VS Code
 
 Published by Sravan Nerella.
 
-Install the Rusty CLI and put `rusty` on PATH, or set `rusty.executable` to its full path. Open a YAML file with a `flows` or `format_version` field in a trusted workspace. Rusty shows errors as you edit. Press **Ctrl+Space** for connector components, required and optional parameters, and supported values.
+Install the Mewl CLI and put `mewl` on PATH, or set `mewl.executable` to its full path. Open a YAML file with a `flows` or `format_version` field in a trusted workspace. Mewl shows errors as you edit. Press **Ctrl+Space** for connector components, required and optional parameters, and supported values.
 
-Run `rusty prepare` in an existing Mule project or `rusty fetch http` for a standalone YAML file. Use **Rusty: Refresh Diagnostics** after updating the cache from a terminal.
+Run `mewl prepare` in an existing Mule project or `mewl fetch http` for a standalone YAML file. Use **Mewl: Refresh Diagnostics** after updating the cache from a terminal.
 
 To run the extension from source, install Node.js and run these commands from the repository root.
 

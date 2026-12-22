@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Read, path::{Component, Path, PathBuf}, io::Write};
 
-const RECEIPT: &str = "target/rusty-models.json";
+const RECEIPT: &str = "target/mewl-models.json";
+const LEGACY_RECEIPT: &str = "target/rusty-models.json";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,7 +46,7 @@ pub(super) fn prepare(project: &Path) -> Result<()> {
     let workspace = tempfile::tempdir_in(&target)?;
     super::models::resolve_dependencies(&project, workspace.path(), false)?;
     let models = super::models::cache_dependencies(workspace.path(), None)?;
-    ensure!(file_hash(&pom)? == before, "POM changed during preparation. Run rusty prepare again.");
+    ensure!(file_hash(&pom)? == before, "POM changed during preparation. Run mewl prepare again.");
     let mut receipt = tempfile::NamedTempFile::new_in(target)?;
     serde_json::to_writer(&mut receipt, &Receipt { pom_sha256: before, models })?;
     receipt.persist(project.join(RECEIPT))?;
@@ -54,9 +55,15 @@ pub(super) fn prepare(project: &Path) -> Result<()> {
 }
 
 pub(super) fn prepared_models(project: &Path) -> Result<Vec<super::models::ModelKey>> {
-    let receipt: Receipt = serde_json::from_slice(&fs::read(project.join(RECEIPT))
-        .context("Run rusty prepare for this project first")?)?;
-    ensure!(file_hash(&project.join("pom.xml"))? == receipt.pom_sha256, "POM changed. Run rusty prepare again.");
+    let contents = fs::read(project.join(RECEIPT)).or_else(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            fs::read(project.join(LEGACY_RECEIPT))
+        } else {
+            Err(error)
+        }
+    }).context("Run mewl prepare for this project first")?;
+    let receipt: Receipt = serde_json::from_slice(&contents)?;
+    ensure!(file_hash(&project.join("pom.xml"))? == receipt.pom_sha256, "POM changed. Run mewl prepare again.");
     Ok(receipt.models)
 }
 
@@ -240,13 +247,13 @@ pub(super) fn reverse(project:&Path,output:&Path)->Result<()>{
     }
     ensure!(!xml_files.is_empty(),"No Mule XML found");
     ensure!(!output.exists(),"YAML already exists");
-    let manifest=Manifest{format:"rusty-roundtrip-v1".into(),source_files,xml_files};
+    let manifest=Manifest{format:"mewl-roundtrip-v1".into(),source_files,xml_files};
     fs::write(output,serde_yaml::to_string(&manifest)?)?;
     println!("Exported {} XML documents.",manifest.xml_files.len());Ok(())
 }
 pub(super) fn restore(project:&Path,input:&Path,output:&Path)->Result<()>{
     let m:Manifest=load(input)?;
-    ensure!(matches!(m.format.as_str(), "rusty-roundtrip-v1" | "mulec-roundtrip-v1"),"Unknown structural YAML format");
+    ensure!(matches!(m.format.as_str(), "mewl-roundtrip-v1" | "rusty-roundtrip-v1" | "mulec-roundtrip-v1"),"Unknown structural YAML format");
     let mut files=project_files(project)?;
     verify_artifacts(project)?;
     let hashes:Map<String>=files.iter().map(|(k,v)|(k.clone(),digest(v))).collect();

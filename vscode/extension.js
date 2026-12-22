@@ -11,7 +11,7 @@ function isApplication(document) {
 
 function cli(document, args, source, callback) {
   const folder = vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath;
-  const executable = vscode.workspace.getConfiguration("rusty", document.uri).get("executable", "rusty");
+  const executable = vscode.workspace.getConfiguration("mewl", document.uri).get("executable", "mewl");
   const child = execFile(executable, args, {
     cwd: folder ?? path.dirname(document.fileName), timeout: 10000, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
   }, callback);
@@ -35,9 +35,9 @@ function projectFor(file) {
 }
 
 function activate(context) {
-  const diagnostics = vscode.languages.createDiagnosticCollection("rusty");
+  const diagnostics = vscode.languages.createDiagnosticCollection("mewl");
   const pending = new Map();
-  const output = vscode.window.createOutputChannel("Rusty");
+  const output = vscode.window.createOutputChannel("Mewl");
 
   function cancel(uri) {
     const job = pending.get(uri.toString());
@@ -71,13 +71,13 @@ function activate(context) {
         try {
           report = JSON.parse(stdout);
           if (report.version !== 1 || !Array.isArray(report.diagnostics)) {
-            throw new Error("Unsupported Rusty diagnostics format");
+            throw new Error("Unsupported Mewl diagnostics format");
           }
         } catch (protocolError) {
           output.appendLine(stderr.trim() || error?.message || protocolError.message);
           const message = error?.code === "ENOENT"
-            ? "Install Rusty or set rusty.executable to its path."
-            : "Rusty validation failed. See the Rusty output channel.";
+            ? "Install Mewl or set mewl.executable to its path."
+            : "Mewl validation failed. See the Mewl output channel.";
           diagnostics.set(document.uri, [editorDiagnostic(document, null, { message, code: "cli" })]);
           return;
         }
@@ -91,9 +91,9 @@ function activate(context) {
     vscode.workspace.textDocuments.forEach(schedule);
   }
 
-  const watcher = vscode.workspace.createFileSystemWatcher("**/{pom.xml,rusty-models.json}");
+  const watcher = vscode.workspace.createFileSystemWatcher("**/{pom.xml,mewl-models.json,rusty-models.json}");
   context.subscriptions.push(diagnostics, output, watcher,
-    vscode.commands.registerCommand("rusty.refresh", refresh),
+    vscode.commands.registerCommand("mewl.refresh", refresh),
     vscode.languages.registerCompletionItemProvider({ language: "yaml", scheme: "file" }, {
       async provideCompletionItems(document, position, token) {
         if (!isApplication(document)) {
@@ -125,7 +125,7 @@ function activate(context) {
       diagnostics.delete(document.uri);
     }),
     vscode.workspace.onDidChangeConfiguration(event => {
-      if (event.affectsConfiguration("rusty")) {
+      if (event.affectsConfiguration("mewl")) {
         refresh();
       }
     }),
@@ -255,7 +255,7 @@ function editorDiagnostic(document, yaml, item) {
     }
   }
   const diagnostic = new vscode.Diagnostic(range ?? document.lineAt(0).range, item.message, vscode.DiagnosticSeverity.Error);
-  diagnostic.source = "Rusty";
+  diagnostic.source = "Mewl";
   diagnostic.code = item.code;
   return diagnostic;
 }
