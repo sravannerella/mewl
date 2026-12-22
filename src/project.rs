@@ -1,10 +1,10 @@
 // Maven-first workflow and an intentionally separate structural round-trip DSL.
 // No network calls except the explicit Maven prepare command.
-use super::{digest, esc, load, token, Map, CORE};
+use super::{digest, esc, load, token, App, Map, Registry, Role, CORE};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{fs, io::Read, path::{Component, Path, PathBuf}, io::Write};
+use std::{collections::BTreeSet, fs, io::Read, path::{Component, Path, PathBuf}, io::Write};
 
 pub(super) const STARTER_RUNTIME: &str = "4.13.2";
 
@@ -158,20 +158,181 @@ pub(super) fn write_generated(output: &Path, files: Map<Vec<u8>>) -> Result<()> 
     write_into(output, files)
 }
 
+fn output_path(output: &Path, name: &str) -> Result<PathBuf> {
+    safe_relative(Path::new(name))?;
+    let path = output.join(name);
+    for parent in path.ancestors().skip(1).take_while(|parent| *parent != output) {
+        match fs::symlink_metadata(parent) {
+            Ok(metadata) if !metadata.is_dir() => bail!("Cannot generate into {}", parent.display()),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(path)
+}
+
+#[derive(Default)]
+pub(super) struct References {
+    pub(super) flows: BTreeSet<String>,
+    pub(super) configs: Map<String>,
+    pub(super) resources: BTreeSet<String>,
+}
+
+fn regular_files(directory: &Path, paths: &mut Vec<PathBuf>) -> Result<()> {
+    let metadata = match fs::symlink_metadata(directory) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if !metadata.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            regular_files(&entry.path(), paths)?;
+        } else if kind.is_file() {
+            paths.push(entry.path());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn references(project: &Path, app: &App, registry: &Registry) -> Result<References> {
+    let mut references = References::default();
+    let mut covered: BTreeSet<_> = app.flow_files().map(|(path, _)| path.to_ascii_lowercase()).collect();
+    if !app.configs.is_empty() {
+        covered.insert("global.xml".into());
+    }
+    let mule = project.join("src/main/mule");
+    let mut paths = Vec::new();
+    regular_files(&mule, &mut paths)?;
+    for path in paths {
+        if path.extension().is_none_or(|ext| ext != "xml") || covered.contains(&relative(&mule, &path)?.to_ascii_lowercase()) {
+            continue;
+        }
+        let Ok(xml) = fs::read_to_string(&path) else { continue };
+        let Ok(document) = roxmltree::Document::parse(&xml) else { continue };
+        let root = document.root_element();
+        if !root.has_tag_name((CORE, "mule")) {
+            continue;
+        }
+        for node in root.children().filter(roxmltree::Node::is_element) {
+            let Some(name) = node.attribute("name") else { continue };
+            let tag = node.tag_name();
+            if tag.namespace() == Some(CORE) && matches!(tag.name(), "flow" | "sub-flow") {
+                references.flows.insert(name.to_owned());
+                continue;
+            }
+            if let Some((prefix, _)) = registry.modules.iter().find(|(_, module)| {
+                Some(module.namespace.as_str()) == tag.namespace()
+                    && module.components.get(tag.name()).is_some_and(|rule| rule.role == Role::Config)
+            }) {
+                references.configs.insert(name.to_owned(), format!("{prefix}:{}", tag.name()));
+            }
+        }
+    }
+
+    let resources = project.join("src/main/resources");
+    let mut paths = Vec::new();
+    regular_files(&resources, &mut paths)?;
+    for path in paths {
+        references.resources.insert(relative(&resources, &path)?);
+    }
+    Ok(references)
+}
+
+struct XmlUpdate {
+    path: PathBuf,
+    before: Option<String>,
+    after: String,
+    replacement: tempfile::NamedTempFile,
+    backup: Option<tempfile::NamedTempFile>,
+}
+
+fn existing_xml_file(path: &Path) -> Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(Some(metadata)),
+        Ok(_) => bail!("Cannot update nonregular XML path {}", path.display()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn staged_file(parent: &Path, bytes: &[u8], permissions: Option<fs::Permissions>) -> Result<tempfile::NamedTempFile> {
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(bytes)?;
+    if let Some(permissions) = permissions {
+        file.as_file().set_permissions(permissions)?;
+    }
+    Ok(file)
+}
+
+pub(super) fn update_xml(project: &Path, files: Map<Vec<u8>>) -> Result<usize> {
+    let mut updates = Vec::new();
+    for (name, bytes) in files {
+        ensure!(mule_xml(&name), "Expected a Mule XML output path: {name}");
+        let path = output_path(project, &name)?;
+        let metadata = existing_xml_file(&path)?;
+        let original = metadata.as_ref().map(|_| fs::read(&path)).transpose()?;
+        if original.as_ref() == Some(&bytes) {
+            continue;
+        }
+        let parent = path.parent().context("XML output has no parent directory")?;
+        fs::create_dir_all(parent)?;
+        let permissions = metadata.map(|metadata| metadata.permissions());
+        let replacement = staged_file(parent, &bytes, permissions.clone())?;
+        let backup = original.as_ref().map(|bytes| staged_file(parent, bytes, permissions)).transpose()?;
+        updates.push(XmlUpdate {
+            before: original.as_deref().map(digest),
+            after: digest(&bytes),
+            path,
+            replacement,
+            backup,
+        });
+    }
+
+    let mut applied: Vec<(PathBuf, String, Option<tempfile::NamedTempFile>)> = Vec::new();
+    for update in updates {
+        let result = (|| -> Result<()> {
+            let current = existing_xml_file(&update.path)?.map(|_| file_hash(&update.path)).transpose()?;
+            ensure!(current == update.before, "XML changed during generation: {}", update.path.display());
+            if update.before.is_some() {
+                update.replacement.persist(&update.path)?;
+            } else {
+                update.replacement.persist_noclobber(&update.path)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            for (path, after, backup) in applied.into_iter().rev() {
+                let rollback = (|| -> Result<()> {
+                    ensure!(existing_xml_file(&path)?.is_some() && file_hash(&path)? == after,
+                        "XML changed after generation: {}", path.display());
+                    if let Some(backup) = backup {
+                        backup.persist(&path)?;
+                    } else {
+                        fs::remove_file(&path)?;
+                    }
+                    Ok(())
+                })();
+                if let Err(rollback_error) = rollback {
+                    eprintln!("Could not roll back {}: {rollback_error:#}", path.display());
+                }
+            }
+            return Err(error);
+        }
+        applied.push((update.path, update.after, update.backup));
+    }
+    Ok(applied.len())
+}
+
 pub(super) fn write_into(output: &Path, files: Map<Vec<u8>>) -> Result<()> {
     let mut pending = Vec::new();
     for (name, bytes) in files {
-        safe_relative(Path::new(&name))?;
-        let path = output.join(name);
-        for parent in path.ancestors().skip(1).take_while(|parent| *parent != output) {
-            match fs::symlink_metadata(parent) {
-                Ok(metadata) if !metadata.is_dir() =>
-                    bail!("Cannot generate into {}", parent.display()),
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
+        let path = output_path(output, &name)?;
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_file() && fs::read(&path)? == bytes => continue,
             Ok(_) => bail!("Cannot generate over existing path: {}", path.display()),
@@ -218,7 +379,7 @@ enum Xml {
 struct Snapshot { sha256:String, nodes:Vec<Xml> }
 #[derive(Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Manifest { format:String, source_files:Map<String>, xml_files:Map<Snapshot> }
+pub(super) struct Manifest { format:String, source_files:Map<String>, xml_files:Map<Snapshot> }
 
 fn qname(name:&str)->Result<()>{
     let mut it=name.split(':');
@@ -359,11 +520,11 @@ pub(super) fn init(project: &Path) -> Result<()> {
     }
 
     if !existing_xml && !project.join("application.yaml").exists() {
-        let yaml = include_bytes!("templates/application.yaml");
+        let yaml = include_bytes!("../sample/application.yaml");
         let app = serde_yaml::from_slice(yaml)?;
         let resources = Map::from([(
             "src/main/resources/dw/healthcheck.dwl".into(),
-            include_bytes!("../examples/src/main/resources/dw/healthcheck.dwl").to_vec(),
+            include_bytes!("../sample/src/main/resources/dw/healthcheck.dwl").to_vec(),
         )]);
         for (name, bytes) in super::render_application(&app, &super::models::builtins(), resources)? {
             if !project.join(&name).exists() {
@@ -381,9 +542,30 @@ pub(super) fn init(project: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn update_snapshot(project: &Path, manifest: Manifest) -> Result<usize> {
+    check_snapshot_format(&manifest)?;
+    verify_artifacts(project)?;
+    let mut updates = Map::new();
+    for (name, snapshot) in manifest.xml_files {
+        ensure!(mule_xml(&name), "Expected a Mule XML snapshot path: {name}");
+        let path = output_path(project, &name)?;
+        if existing_xml_file(&path)?.is_some() && parse_xml(&fs::read(path)?)? == snapshot.nodes {
+            continue;
+        }
+        updates.insert(name, to_xml(&snapshot.nodes)?);
+    }
+    update_xml(project, updates)
+}
+
+fn check_snapshot_format(manifest: &Manifest) -> Result<()> {
+    ensure!(matches!(manifest.format.as_str(), "mewl-roundtrip-v1" | "rusty-roundtrip-v1" | "mulec-roundtrip-v1"),
+        "Unknown structural YAML format");
+    Ok(())
+}
+
 pub(super) fn restore(project:&Path,input:&Path,output:&Path)->Result<()>{
     let m:Manifest=load(input)?;
-    ensure!(matches!(m.format.as_str(), "mewl-roundtrip-v1" | "rusty-roundtrip-v1" | "mulec-roundtrip-v1"),"Unknown structural YAML format");
+    check_snapshot_format(&m)?;
     let mut files=project_files(project)?;
     verify_artifacts(project)?;
     let hashes:Map<String>=files.iter().map(|(k,v)|(k.clone(),digest(v))).collect();

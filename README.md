@@ -4,7 +4,7 @@ Mewl generates Mule XML from YAML. The CLI and VS Code extension share connector
 
 ## Install
 
-A prebuilt `mewl` binary runs without Rust. To build and install from source, install Rust and run `cargo install --path . --locked`. Put the binary on PATH so VS Code can find it.
+A prebuilt `mewl` binary runs without Rust. To build and install from source, install Rust and run `cargo install --path .`. Put the binary on PATH so VS Code can find it.
 
 `fetch` and `prepare` need Maven and a JDK (17 or newer) to load connector metadata. Validation, completion, and XML generation use the local cache.
 
@@ -19,14 +19,14 @@ Run these commands from your Mule project directory. Replace `greeting.yaml` wit
 | 2. Create a POM | `mewl plan greeting.yaml` | Writes a formatted `pom.xml` in the current directory. Skip this step if you already have a POM. |
 | 3. Prepare the project | `mewl prepare` | Caches the versions resolved from the current POM. Run it again after changing Maven dependencies, parents, or active profiles. |
 | 4. Validate YAML | `mewl validate greeting.yaml --project .` | Checks the YAML against the current project's connector models. Add `--json` for machine-readable diagnostics. |
-| 5. Generate the project | `mewl generate greeting.yaml` | Writes Mule XML and project defaults in the current directory. |
+| 5. Generate the project | `mewl generate greeting.yaml` | Generates a new project or updates only the XML declared in the YAML when run in an existing project. |
 | 6. Build | `mvn package` | Builds the Mule application JAR. |
 
 In a directory without a POM, `mewl generate greeting.yaml` can create both the POM and the Mule files using previously fetched models. With an existing POM, run `mewl prepare` before generation. Use `mewl model` to review the cached models as JSON. Set `MEWL_HOME` to choose the cache directory.
 
 ## Arrange your flow files
 
-Use `files` to group flows by their output path relative to `src/main/mule`. See the [greeting example](examples/greeting.yaml).
+Use `files` to group flows by their output path relative to `src/main/mule`. See the [sample YAML](sample/application.yaml).
 
 ```yaml
 files:
@@ -45,11 +45,11 @@ List files under `resources` to copy them into `src/main/resources`. Use the `co
 
 ## Import an existing project
 
-Run `mewl .` from the directory with `pom.xml` and `src/main/mule`. Maven resolves the POM’s connector versions and Mewl exports supported XML to `application.yaml`. If that filename contains different YAML, Mewl writes `application.imported.yaml`. To regenerate an edited import into a separate directory, run `mewl generate application.yaml --prepared . --output regenerated` with the exported filename.
+Run `mewl .` from the directory with `pom.xml` and `src/main/mule`. Maven resolves the POM’s connector versions and Mewl exports supported XML to `application.yaml`. If that filename contains different YAML, Mewl writes `application.imported.yaml`.
 
-For XML beyond the flow DSL, Mewl exports `application.snapshot.yaml` to preserve its structure. Use `mewl restore . application.snapshot.yaml --output restored` to write an edited snapshot to a new project.
+After editing the export, run `mewl generate application.yaml` in the same project. Each `files[].fileName` replaces the corresponding Mule XML file, and a nonempty `configs` section replaces `global.xml`. Remove a file entry from the YAML to leave its XML as-is. In-place generation only writes the selected XML files. To write a separate project, use `mewl generate application.yaml --prepared . --output regenerated`.
 
-New projects include `mule-artifact.json` with Java 17 and secure property names, plus the default `src/main/resources/log4j2.xml`. The starter POM uses the Mule runtime and plugin versions from the sample. Configure your deployment target and supply secret values outside version control.
+For XML beyond the flow DSL, Mewl exports `application.snapshot.yaml`. Edit it and run `mewl generate application.snapshot.yaml` to update the XML files listed in the snapshot.
 
 ## VS Code
 

@@ -1,5 +1,7 @@
 use super::{
-    compile_validated, models, rule, split, App, FlowKind, Map, Node, Registry, Role, Rule,
+    compile_validated, models,
+    project::{self, References},
+    rule, split, App, FlowKind, Map, Node, Registry, Role, Rule,
 };
 use anyhow::{bail, Result};
 use serde::Serialize;
@@ -264,7 +266,7 @@ impl Model<'_> {
     }
 }
 
-fn validate(app: &App, registry: &Registry) -> Vec<Diagnostic> {
+fn validate(app: &App, registry: &Registry, existing: Option<&References>) -> Vec<Diagnostic> {
     use Segment::{Index, Key};
 
     if app.format_version != 1 {
@@ -273,28 +275,56 @@ fn validate(app: &App, registry: &Registry) -> Vec<Diagnostic> {
                 .at(Key("format_version")),
         ];
     }
+    let empty = References::default();
+    let references = existing.unwrap_or(&empty);
     let model = Model {
         registry,
-        configs: app
+        configs: references
             .configs
             .iter()
-            .filter_map(|node| Some((node.attrs.get("name")?.clone(), node.component.as_str())))
+            .map(|(name, kind)| (name.clone(), kind.as_str()))
+            .chain(app.configs.iter().filter_map(|node| {
+                Some((node.attrs.get("name")?.clone(), node.component.as_str()))
+            }))
             .collect(),
         flows: app
             .flow_files()
             .flat_map(|(_, flows)| flows)
             .map(|flow| flow.name.as_str())
+            .chain(references.flows.iter().map(String::as_str))
             .collect(),
         resources: app
             .resources
             .iter()
             .chain(&app.properties)
+            .chain(&references.resources)
             .map(String::as_str)
             .collect(),
     };
     let mut diagnostics = model.nodes(&app.configs, Role::Config, "configs");
-    if model.flows.is_empty() {
-        diagnostics.push(Diagnostic::new("no-flows", "Add at least one flow.").at(Key("files")));
+    if app.flow_files().next().is_none() && (existing.is_none() || app.configs.is_empty()) {
+        let message = if existing.is_some() {
+            "Add at least one flow or global configuration."
+        } else {
+            "Add at least one flow."
+        };
+        diagnostics.push(Diagnostic::new("no-flows", message).at(Key("files")));
+    }
+    for (index, config) in app.configs.iter().enumerate() {
+        if let Some(name) = config.attrs.get("name") {
+            if references.configs.contains_key(name) {
+                diagnostics.push(
+                    Diagnostic::new(
+                        "duplicate-config",
+                        format!("Configuration `{name}` is also defined in an untouched XML file."),
+                    )
+                    .at(Key("name"))
+                    .at(Key("parameters"))
+                    .at(Index(index))
+                    .at(Key("configs")),
+                );
+            }
+        }
     }
     if !app.flows.is_empty() && !app.files.is_empty() {
         diagnostics.push(
@@ -307,7 +337,7 @@ fn validate(app: &App, registry: &Registry) -> Vec<Diagnostic> {
     }
 
     let mut filenames = BTreeSet::new();
-    let mut names = BTreeSet::new();
+    let mut names: BTreeSet<_> = references.flows.iter().collect();
     for (file_index, file) in app.files.iter().enumerate() {
         if !super::valid_flow_file(&file.name) {
             diagnostics.push(Diagnostic::new("flow-file-name",
@@ -417,8 +447,8 @@ fn validate(app: &App, registry: &Registry) -> Vec<Diagnostic> {
     diagnostics
 }
 
-pub(super) fn checked_compile(app: &App, registry: &Registry, base: &Path) -> Result<Map<Vec<u8>>> {
-    let errors = validate(app, registry);
+pub(super) fn check(app: &App, registry: &Registry, existing: Option<&References>) -> Result<()> {
+    let errors = validate(app, registry, existing);
     if !errors.is_empty() {
         bail!(
             "{}",
@@ -429,6 +459,11 @@ pub(super) fn checked_compile(app: &App, registry: &Registry, base: &Path) -> Re
                 .join("\n")
         );
     }
+    Ok(())
+}
+
+pub(super) fn checked_compile(app: &App, registry: &Registry, base: &Path) -> Result<Map<Vec<u8>>> {
+    check(app, registry, None)?;
     compile_validated(app, registry, base)
 }
 
@@ -456,7 +491,10 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
             Ok(registry) => registry,
             Err(error) => return Ok((vec![Diagnostic::new("model", format!("{error:#}"))], 0)),
         };
-        let diagnostics = validate(&app, &registry);
+        let references = project
+            .map(|directory| project::references(directory, &app, &registry))
+            .transpose()?;
+        let diagnostics = validate(&app, &registry, references.as_ref());
         if !diagnostics.is_empty() {
             return Ok((diagnostics, 0));
         }
@@ -464,7 +502,12 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        match compile_validated(&app, &registry, base) {
+        let compiled = if project.is_some() {
+            super::render_application(&app, &registry, Map::new())
+        } else {
+            compile_validated(&app, &registry, base)
+        };
+        match compiled {
             Ok(files) => Ok((Vec::new(), files.len())),
             Err(error) => Ok((
                 vec![Diagnostic::new("invalid-application", format!("{error:#}"))],

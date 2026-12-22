@@ -6,18 +6,17 @@ use std::{
 };
 
 #[test]
-#[ignore = "Connector-backed diagnostics fixture deferred"]
+#[ignore = "Diagnostics fixture deferred"]
 fn live_buffer_reports_independent_registry_errors_with_paths() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let example = root.join("examples/greeting.yaml");
-    let invalid = std::fs::read_to_string(&example).unwrap()
-        .replace("path: /hello", "endpoint: /hello")
-        .replace("name: private-work\n\n", "name: missing-flow\n\n");
+    let example = root.join("sample/application.yaml");
+    let invalid = std::fs::read_to_string(&example)
+        .unwrap()
+        .replacen("name: health-implementation", "endpoint: missing-flow", 1)
+        .replace("resource: dw/healthcheck.dwl", "resource: dw/missing.dwl");
     let mut child = Command::new(env!("CARGO_BIN_EXE_mewl"))
         .arg("validate")
         .arg(&example)
-        .arg("--registry")
-        .arg(root.join("examples/registry.yml"))
         .args(["--json", "--stdin"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -37,15 +36,28 @@ fn live_buffer_reports_independent_registry_errors_with_paths() {
     let expected = [
         (
             "required-parameter",
-            serde_json::json!(["flows", 0, "source", "parameters"]),
+            serde_json::json!(["files", 0, "flows", 0, "steps", 0, "parameters"]),
         ),
         (
             "unknown-parameter",
-            serde_json::json!(["flows", 0, "source", "parameters", "endpoint"]),
+            serde_json::json!(["files", 0, "flows", 0, "steps", 0, "parameters", "endpoint"]),
         ),
         (
-            "flow-reference",
-            serde_json::json!(["flows", 0, "steps", 0, "parameters", "name"]),
+            "resource-reference",
+            serde_json::json!([
+                "files",
+                1,
+                "flows",
+                0,
+                "steps",
+                0,
+                "children",
+                0,
+                "children",
+                0,
+                "parameters",
+                "resource"
+            ]),
         ),
     ];
     for (code, path) in expected {

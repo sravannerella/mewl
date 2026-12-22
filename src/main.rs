@@ -433,6 +433,20 @@ fn valid_flow_file(name: &str) -> bool {
 }
 
 fn compile_validated(a: &App, r: &Registry, base: &Path) -> Result<Map<Vec<u8>>> {
+    let mut rs = BTreeSet::new();
+    let mut files = Map::new();
+    for resource in a.resources.iter().chain(&a.properties) {
+        if rs.insert(resource) {
+            files.insert(
+                format!("src/main/resources/{resource}"),
+                local_resource(base, resource)?,
+            );
+        }
+    }
+    render_application(a, r, files)
+}
+
+fn render_application(a: &App, r: &Registry, mut files: Map<Vec<u8>>) -> Result<Map<Vec<u8>>> {
     xml_name(&a.name)?;
     for (_, flows) in a.flow_files() {
         for flow in flows {
@@ -451,20 +465,6 @@ fn compile_validated(a: &App, r: &Registry, base: &Path) -> Result<Map<Vec<u8>>>
             "Duplicate configuration {name}"
         );
     }
-    let mut rs = BTreeSet::new();
-    let mut files = Map::new();
-    for resource in a.resources.iter().chain(&a.properties) {
-        if rs.insert(resource) {
-            files.insert(
-                format!("src/main/resources/{resource}"),
-                local_resource(base, resource)?,
-            );
-        }
-    }
-    render_application(a, r, files)
-}
-
-fn render_application(a: &App, r: &Registry, mut files: Map<Vec<u8>>) -> Result<Map<Vec<u8>>> {
     let mut global_modules = BTreeSet::new();
     let mut global = String::new();
     for c in &a.configs {
@@ -739,8 +739,36 @@ fn input_base(input: &Path) -> &Path {
 
 fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> {
     let source = prepared.or_else(|| output.join("pom.xml").is_file().then_some(output));
-    let app = load(input)?;
+    let project = if let Some(source) = source.filter(|_| output.is_dir()) {
+        let output = output.canonicalize()?;
+        (source.canonicalize()? == output).then_some(output)
+    } else {
+        None
+    };
+    let yaml: serde_yaml::Value = load(input)?;
+    if yaml.get("format").is_some() {
+        if let Some(project) = project {
+            let manifest = serde_yaml::from_value(yaml).context("Invalid structural Mule YAML")?;
+            let updated = project::update_snapshot(&project, manifest)?;
+            println!("Updated {updated} Mule XML files in {}", project.display());
+            return Ok(());
+        }
+        return project::restore(
+            source.context("Specify a prepared source project with --prepared")?,
+            input,
+            output,
+        );
+    }
+    let app = serde_yaml::from_value(yaml).context("Invalid Mule application YAML")?;
     let registry = models::registry(source)?;
+    if let Some(project) = project {
+        let references = project::references(&project, &app, &registry)?;
+        lint::check(&app, &registry, Some(&references))?;
+        let files = render_application(&app, &registry, Map::new())?;
+        let updated = project::update_xml(&project, files)?;
+        println!("Updated {updated} Mule XML files in {}", project.display());
+        return Ok(());
+    }
     let mut files = lint::checked_compile(&app, &registry, input_base(input))?;
     let pom = match source {
         Some(project) => fs::read(project.join("pom.xml"))?,
