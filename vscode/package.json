@@ -1,33 +1,49 @@
 {
   "name": "rusty-mule",
-  "displayName": "Rusty Mule YAML",
-  "publisher": "rusty-mule",
-  "description": "Validate Mule application YAML with the mulec connector registry.",
-  "version": "0.1.0",
-  "engines": { "vscode": "^1.85.0" },
-  "categories": ["Linters"],
-  "activationEvents": ["onLanguage:yaml"],
+  "displayName": "Rusty",
+  "publisher": "sravan-nerella",
+  "description": "Validate and complete Mule YAML with Rusty connector models.",
+  "version": "0.2.0",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Linters"
+  ],
+  "activationEvents": [
+    "onLanguage:yaml"
+  ],
   "main": "./extension.js",
-  "extensionKind": ["workspace"],
-  "capabilities": { "untrustedWorkspaces": { "supported": false }, "virtualWorkspaces": false },
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": false
+  },
   "contributes": {
+    "commands": [
+      {
+        "command": "rusty.refresh",
+        "title": "Rusty: Refresh Diagnostics"
+      }
+    ],
     "configuration": {
-      "title": "Rusty Mule YAML",
+      "title": "Rusty",
       "properties": {
-        "rustyMule.executable": {
+        "rusty.executable": {
           "type": "string",
-          "default": "mulec",
+          "default": "rusty",
           "scope": "resource",
-          "description": "Path to the mulec executable, or its name on PATH."
-        },
-        "rustyMule.registry": {
-          "type": "string",
-          "default": "",
-          "scope": "resource",
-          "description": "Connector registry path. Relative paths resolve from the workspace folder. Leave empty to use registry.yml next to application.yml."
+          "description": "Path to the Rusty executable, or its name on PATH."
         }
       }
     }
   },
-  "dependencies": { "yaml": "^2.8.2" }
+  "dependencies": {
+    "yaml": "^2.8.2"
+  },
+  "author": "Sravan Nerella"
 }

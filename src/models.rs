@@ -1,0 +1,513 @@
+use super::{esc, read_jar, Dependency, Map, Module, Registry, Role, Rule, CORE};
+use anyhow::{bail, ensure, Context, Result};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+
+mod schema;
+
+const MAVEN_PLUGIN: &str = "org.apache.maven.plugins:maven-dependency-plugin:3.11.0";
+const DESCRIPTOR: &str = "META-INF/mule-artifact/mule-artifact.json";
+const MODEL_FORMAT: i64 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct ModelKey {
+    group: String,
+    artifact: String,
+    version: String,
+    sha: String,
+}
+
+struct Connector {
+    key: ModelKey,
+    entry: Loader,
+}
+
+enum Loader {
+    Java { class: String, version: String },
+    Embedded { model: Vec<u8>, schema: Vec<u8> },
+    Unsupported(String),
+}
+
+fn home() -> Result<PathBuf> {
+    let path = match env::var_os("RUSTY_HOME") {
+        Some(path) => PathBuf::from(path),
+        None => dirs::data_local_dir()
+            .context("Set RUSTY_HOME to a writable data directory")?
+            .join("rusty"),
+    };
+    fs::create_dir_all(&path)?;
+    Ok(path.canonicalize()?)
+}
+
+fn database(home: &Path) -> Result<Connection> {
+    let db = Connection::open(home.join("models.sqlite3"))?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS models (
+            format INTEGER, group_id TEXT, artifact TEXT, version TEXT, sha TEXT,
+            prefix TEXT, module TEXT, extension_model TEXT, xsd TEXT,
+            PRIMARY KEY (format, group_id, artifact, version, sha)
+        );
+        CREATE TABLE IF NOT EXISTS selected_models (
+            format INTEGER, prefix TEXT, group_id TEXT, artifact TEXT, version TEXT, sha TEXT,
+            PRIMARY KEY (format, prefix)
+        );",
+    )?;
+    Ok(db)
+}
+
+fn cached(db: &Connection, key: &ModelKey) -> Result<Option<(String, Module)>> {
+    let value = db.query_row(
+        "SELECT prefix, module FROM models WHERE format=? AND group_id=? AND artifact=? AND version=? AND sha=?",
+        params![MODEL_FORMAT, key.group, key.artifact, key.version, key.sha],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    ).optional()?;
+    value
+        .map(|(prefix, module)| Ok((prefix, serde_json::from_str(&module)?)))
+        .transpose()
+}
+
+fn select(db: &Connection, key: &ModelKey, prefix: &str, replace: bool) -> Result<()> {
+    let sql = if replace {
+        "INSERT INTO selected_models VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(format, prefix) DO UPDATE SET group_id=excluded.group_id,
+         artifact=excluded.artifact, version=excluded.version, sha=excluded.sha"
+    } else {
+        "INSERT OR IGNORE INTO selected_models VALUES (?, ?, ?, ?, ?, ?)"
+    };
+    db.execute(
+        sql,
+        params![
+            MODEL_FORMAT,
+            prefix,
+            key.group,
+            key.artifact,
+            key.version,
+            key.sha
+        ],
+    )?;
+    Ok(())
+}
+
+fn builtins() -> Registry {
+    let rule = |role, required: &[&str], optional: &[&str], children: &[&str]| Rule {
+        role,
+        required: required.iter().map(|s| s.to_string()).collect(),
+        optional: optional.iter().map(|s| s.to_string()).collect(),
+        children: children.iter().map(|s| s.to_string()).collect(),
+        required_children: vec![],
+        parameters: Map::new(),
+        children_by_element: Map::new(),
+        allowed_config_types: vec![],
+        allows_text: false,
+    };
+    let mut logger = rule(Role::Processor, &[], &["message", "level", "category"], &[]);
+    logger.parameters.insert(
+        "level".into(),
+        super::Parameter {
+            choices: ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"]
+                .map(str::to_owned)
+                .to_vec(),
+            default: Some("INFO".into()),
+            ..Default::default()
+        },
+    );
+    let module = |namespace: &str, filename, components| Module {
+        namespace: namespace.into(),
+        schema: format!("{namespace}/current/{filename}"),
+        dependency: None,
+        artifact_sha256: None,
+        components,
+    };
+    Registry {
+        modules: Map::from([
+            (
+                "core".into(),
+                module(
+                    CORE,
+                    "mule.xsd",
+                    Map::from([
+                        ("logger".into(), logger),
+                        (
+                            "flow-ref".into(),
+                            rule(Role::Processor, &["name"], &["target", "targetValue"], &[]),
+                        ),
+                        (
+                            "set-payload".into(),
+                            rule(Role::Processor, &["value"], &["mimeType", "encoding"], &[]),
+                        ),
+                    ]),
+                ),
+            ),
+            (
+                "ee".into(),
+                module(
+                    "http://www.mulesoft.org/schema/mule/ee/core",
+                    "mule-ee.xsd",
+                    Map::from([
+                        (
+                            "transform".into(),
+                            rule(Role::Processor, &[], &[], &["ee:message"]),
+                        ),
+                        (
+                            "message".into(),
+                            rule(Role::Child, &[], &[], &["ee:set-payload"]),
+                        ),
+                        (
+                            "set-payload".into(),
+                            Rule {
+                                allows_text: true,
+                                ..rule(Role::Child, &[], &["resource"], &[])
+                            },
+                        ),
+                    ]),
+                ),
+            ),
+        ]),
+    }
+}
+
+pub(super) fn registry(project: Option<&Path>) -> Result<Registry> {
+    let mut registry = builtins();
+    let db = database(&home()?)?;
+    let keys = match project {
+        Some(project) => super::project::prepared_models(project)?,
+        None => {
+            let mut query = db.prepare(
+                "SELECT group_id, artifact, version, sha FROM selected_models WHERE format=? ORDER BY prefix",
+            )?;
+            let rows = query.query_map([MODEL_FORMAT], |row| {
+                Ok(ModelKey {
+                    group: row.get(0)?,
+                    artifact: row.get(1)?,
+                    version: row.get(2)?,
+                    sha: row.get(3)?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        }
+    };
+    for key in keys {
+        let (prefix, module) = cached(&db, &key)?.with_context(|| {
+            format!(
+                "Missing model for {}:{}:{}. Run rusty prepare or rusty fetch again.",
+                key.group, key.artifact, key.version
+            )
+        })?;
+        ensure!(
+            !registry.modules.contains_key(&prefix),
+            "Multiple models use the connector prefix {prefix}"
+        );
+        registry.modules.insert(prefix, module);
+    }
+    Ok(registry)
+}
+
+fn maven(directory: &Path, arguments: &[&str]) -> Result<()> {
+    let status = Command::new(if cfg!(windows) { "mvn.cmd" } else { "mvn" })
+        .current_dir(directory)
+        .args(["-B", "-ntp"])
+        .args(arguments)
+        .status()
+        .context("Maven is required to resolve connector JARs")?;
+    ensure!(status.success(), "Maven dependency resolution failed");
+    Ok(())
+}
+
+pub(super) fn resolve_dependencies(project: &Path, directory: &Path, refresh: bool) -> Result<()> {
+    let output = format!("-DoutputDirectory={}", directory.display());
+    let goal = format!("{MAVEN_PLUGIN}:copy-dependencies");
+    let mut args = vec![
+        goal.as_str(),
+        output.as_str(),
+        "-Dmdep.useRepositoryLayout=true",
+        "-DincludeScope=runtime",
+        "-DincludeTypes=jar",
+    ];
+    if refresh {
+        args.push("-U");
+    }
+    maven(project, &args)
+}
+
+fn dependency_jars(directory: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            files.extend(dependency_jars(&entry.path())?);
+        } else if kind.is_file() && entry.path().extension().is_some_and(|ext| ext == "jar") {
+            files.push(entry.path());
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn connector(root: &Path, path: &Path) -> Result<Option<Connector>> {
+    let relative = path
+        .strip_prefix(root)?
+        .to_str()
+        .context("Maven path must be UTF-8")?
+        .replace('\\', "/");
+    let parts = relative.split('/').collect::<Vec<_>>();
+    if parts.len() < 4 || !relative.ends_with("-mule-plugin.jar") {
+        return Ok(None);
+    }
+    let (group, artifact, version) = (
+        &parts[..parts.len() - 3],
+        parts[parts.len() - 3],
+        parts[parts.len() - 2],
+    );
+    let (sha, entries) = read_jar(path)?;
+    let key = ModelKey {
+        group: group.join("."),
+        artifact: artifact.into(),
+        version: version.into(),
+        sha,
+    };
+    let descriptor: Value = entries
+        .get(DESCRIPTOR)
+        .map(|bytes| serde_json::from_slice(bytes))
+        .transpose()?
+        .unwrap_or_default();
+    let loader = &descriptor["extensionModelLoaderDescriptor"];
+    let model = entries
+        .values()
+        .filter_map(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+        .find(|value| value["xmlDsl"]["prefix"].is_string());
+    let embedded = model.and_then(|model| {
+        let name = model["xmlDsl"]["xsdFileName"].as_str()?;
+        let schema = entries
+            .iter()
+            .find(|(path, _)| path.rsplit('/').next() == Some(name))?
+            .1;
+        Some(Loader::Embedded {
+            model: serde_json::to_vec(&model).ok()?,
+            schema: schema.clone(),
+        })
+    });
+    let entry = if let Some(entry) = embedded {
+        entry
+    } else if loader["id"] == "java" {
+        let class = loader["attributes"]["type"]
+            .as_str()
+            .context("Java extension type missing")?;
+        ensure!(
+            class.split('.').all(super::token),
+            "Invalid Java extension type {class}"
+        );
+        let version = loader["attributes"]["version"]
+            .as_str()
+            .unwrap_or(&key.version);
+        ensure!(
+            !version.contains(['\r', '\n', '\t']),
+            "Invalid extension version"
+        );
+        Loader::Java {
+            class: class.into(),
+            version: version.into(),
+        }
+    } else {
+        Loader::Unsupported(loader["id"].as_str().unwrap_or("missing").into())
+    };
+    Ok(Some(Connector { key, entry }))
+}
+
+fn java_models(home: &Path, jars: &[PathBuf], batch: &Path, descriptors: &str) -> Result<()> {
+    let helper = tempfile::tempdir_in(home)?;
+    fs::write(
+        helper.path().join("pom.xml"),
+        include_bytes!("loader/pom.xml"),
+    )?;
+    fs::write(
+        batch.join("LoadModel.java"),
+        include_bytes!("loader/LoadModel.java"),
+    )?;
+    fs::write(batch.join("connectors.tsv"), descriptors)?;
+    let classpath_file = helper.path().join("classpath");
+    let goal = format!("{MAVEN_PLUGIN}:build-classpath");
+    let output = format!("-Dmdep.outputFile={}", classpath_file.display());
+    maven(helper.path(), &[&goal, &output]).context("Cannot resolve the Mule model loader")?;
+    let cp = fs::read_to_string(classpath_file)?;
+    let classpath = env::join_paths(env::split_paths(cp.trim()).chain(jars.iter().cloned()))?;
+    let java = env::var_os("JAVA_HOME")
+        .map(PathBuf::from)
+        .map(|home| {
+            home.join("bin")
+                .join(if cfg!(windows) { "java.exe" } else { "java" })
+        })
+        .unwrap_or_else(|| "java".into());
+    let status = Command::new(java)
+        .arg("--class-path")
+        .arg(classpath)
+        .arg(batch.join("LoadModel.java"))
+        .arg(batch)
+        .status()
+        .context("A JDK is required to load Java-based Mule connector models")?;
+    ensure!(status.success(), "Mule's Java model loader failed");
+    Ok(())
+}
+
+pub(super) fn cache_dependencies(
+    directory: &Path,
+    preferred: Option<(&str, &str)>,
+) -> Result<Vec<ModelKey>> {
+    let home = home()?;
+    let mut db = database(&home)?;
+    let jars = dependency_jars(directory)?;
+    let mut connectors = Vec::new();
+    for jar in &jars {
+        if let Some(connector) = connector(directory, jar)? {
+            connectors.push(connector);
+        }
+    }
+    let requested = |key: &ModelKey| {
+        preferred.is_some_and(|(group, artifact)| group == key.group && artifact == key.artifact)
+    };
+    let mut descriptors = String::new();
+    let mut java_indexes = Vec::with_capacity(connectors.len());
+    let mut java_count = 0;
+    let mut need_java = false;
+    for connector in &connectors {
+        if let Loader::Java { class, version } = &connector.entry {
+            java_indexes.push(Some(java_count));
+            java_count += 1;
+            descriptors.push_str(&format!("{class}\t{version}\n"));
+            need_java |= cached(&db, &connector.key)?.is_none();
+        } else {
+            java_indexes.push(None);
+        }
+    }
+    let batch = tempfile::tempdir_in(&home)?;
+    if need_java {
+        java_models(&home, &jars, batch.path(), &descriptors)?;
+    }
+    let mut keys = Vec::new();
+    let mut found = false;
+    let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for (index, connector) in connectors.into_iter().enumerate() {
+        let key = &connector.key;
+        let prefix = if let Some((prefix, _)) = cached(&transaction, key)? {
+            prefix
+        } else {
+            let (json, xsd) = match connector.entry {
+                Loader::Embedded { model, schema } => (model, schema),
+                Loader::Java { .. } => {
+                    let number =
+                        java_indexes[index].context("Java model missing from loader batch")?;
+                    if let Ok(error) =
+                        fs::read_to_string(batch.path().join(format!("{number}.error")))
+                    {
+                        if requested(key) {
+                            bail!("Unable to model {}:{}: {error}", key.artifact, key.version);
+                        }
+                        eprintln!("Skipping {}:{}: {error}", key.artifact, key.version);
+                        continue;
+                    }
+                    (
+                        fs::read(batch.path().join(format!("{number}.json")))?,
+                        fs::read(batch.path().join(format!("{number}.xsd")))?,
+                    )
+                }
+                Loader::Unsupported(id) => {
+                    if requested(key) {
+                        bail!(
+                            "Unsupported Mule extension loader {id:?} for {}",
+                            key.artifact
+                        );
+                    }
+                    eprintln!(
+                        "Skipping {}: unsupported Mule extension loader {id:?}",
+                        key.artifact
+                    );
+                    continue;
+                }
+            };
+            let json = std::str::from_utf8(&json)?;
+            let xsd = std::str::from_utf8(&xsd)?;
+            let identity = Dependency {
+                group: key.group.clone(),
+                artifact: key.artifact.clone(),
+                version: key.version.clone(),
+            };
+            let (prefix, module) =
+                schema::normalize(&serde_json::from_str(json)?, xsd, identity, &key.sha)
+                    .with_context(|| format!("Normalize {}:{}", key.artifact, key.version))?;
+            transaction.execute(
+                "INSERT INTO models VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![
+                    MODEL_FORMAT,
+                    key.group,
+                    key.artifact,
+                    key.version,
+                    key.sha,
+                    prefix,
+                    serde_json::to_string(&module)?,
+                    json,
+                    xsd
+                ],
+            )?;
+            prefix
+        };
+        select(&transaction, key, &prefix, requested(key))?;
+        if requested(key) {
+            found = true;
+            println!(
+                "Cached {}:{}:{} as {prefix}",
+                key.group, key.artifact, key.version
+            );
+        }
+        keys.push(connector.key);
+    }
+    ensure!(
+        preferred.is_none() || found,
+        "Maven did not resolve a usable JAR for this connector"
+    );
+    transaction.commit()?;
+    Ok(keys)
+}
+
+pub(super) fn fetch(name: &str, version: Option<&str>) -> Result<()> {
+    let (group, artifact) = match name.split_once(':') {
+        Some((group, artifact)) => (group, artifact.to_owned()),
+        None => ("org.mule.connectors", format!("mule-{name}-connector")),
+    };
+    let resolved_version = version.unwrap_or("RELEASE");
+    ensure!(
+        [group, &artifact, resolved_version].iter().all(|part| {
+            part.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        }),
+        "Use a connector name or group:artifact and a Maven version"
+    );
+    let home = home()?;
+    let project = tempfile::tempdir_in(&home)?;
+    let dependencies = project.path().join("dependencies");
+    fs::create_dir(&dependencies)?;
+    let pom = format!(
+        r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>dev.rusty</groupId><artifactId>fetch</artifactId><version>1</version>
+  <repositories><repository><id>mule-releases</id><url>https://repository.mulesoft.org/nexus/content/repositories/releases/</url></repository><repository><id>anypoint-exchange</id><url>https://maven.anypoint.mulesoft.com/api/v3/maven</url></repository></repositories>
+  <dependencies><dependency><groupId>{}</groupId><artifactId>{}</artifactId><version>{}</version><classifier>mule-plugin</classifier></dependency></dependencies>
+</project>"#,
+        esc(group)?,
+        esc(&artifact)?,
+        esc(resolved_version)?
+    );
+    fs::write(project.path().join("pom.xml"), pom)?;
+    resolve_dependencies(project.path(), &dependencies, version.is_none())?;
+    cache_dependencies(&dependencies, Some((group, &artifact)))?;
+    Ok(())
+}

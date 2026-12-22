@@ -2,9 +2,9 @@ format_version: 1
 name: greeting-api
 group: com.example
 version: "1.0.0"
-mule_version: "4.9.0"
-mule_maven_plugin: "4.4.0"
-munit_version: "3.3.0"
+
+properties:
+  - config.yaml
 
 resources:
   - dw/normalize.dwl
@@ -16,8 +16,8 @@ configs:
     children:
       - component: http:listener-connection
         parameters:
-          host: localhost
-          port: 8081
+          host: "${http.host}"
+          port: "${http.port}"
 
 flows:
   - name: greeting
@@ -60,8 +60,3 @@ flows:
               - component: ee:set-payload
                 parameters:
                   resource: dw/normalize.dwl
-
-tests:
-  - name: greeting_returns_message
-    flow: private-work
-    expected_expression: "#[MunitTools::equalTo('Hello & welcome!')]"

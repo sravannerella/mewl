@@ -4,14 +4,13 @@ use super::{digest, esc, load, token, Map, CORE};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{fs, io::Read, path::{Component, Path, PathBuf}, process::Command};
+use std::{fs, io::Read, path::{Component, Path, PathBuf}, io::Write};
 
-const DEPENDENCIES: &str = "target/mulec-dependencies";
-const RECEIPT: &str = "target/mulec-prepared.json";
+const RECEIPT: &str = "target/rusty-models.json";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Receipt { pom_sha256:String, files:Map<String> }
+struct Receipt { pom_sha256: String, models: Vec<super::models::ModelKey> }
 
 fn safe_relative(path:&Path)->Result<()> {
     ensure!(!path.as_os_str().is_empty() && path.components().all(|c|matches!(c,Component::Normal(_))),"Unsafe path: {}",path.display());
@@ -37,92 +36,96 @@ fn file_hash(p:&Path)->Result<String>{
     loop { let n=f.read(&mut buf)?; if n==0{break} h.update(&buf[..n]); }
     Ok(format!("{:x}",h.finalize()))
 }
-fn dependency_hashes(project:&Path)->Result<Map<String>>{
-    let root=project.join(DEPENDENCIES); ensure!(root.is_dir(),"Dependency directory absent; run prepare");
-    let mut paths=Vec::new();walk(&root,&root,&mut paths)?;
-    let mut hashes=Map::new();
-    for p in paths{hashes.insert(relative(&root,&p)?,file_hash(&p)?);}
-    Ok(hashes)
-}
-pub(super) fn prepare(project:&Path)->Result<()>{
-    let project=project.canonicalize()?;
-    let pom=project.join("pom.xml");ensure!(pom.is_file(),"Missing pom.xml");
-    let path=project.join(DEPENDENCIES);
-    let receipt=project.join(RECEIPT);
-    ensure!(!path.exists()&&!receipt.exists(),"Remove or archive the previous target/mulec-* preparation artifacts before preparing again");
-    fs::create_dir_all(project.join("target"))?;
-    // Maven uses configured settings, local cache, repository mirrors and credentials.
-    let plugin="org.apache.maven.plugins:maven-dependency-plugin:3.11.0";
-    for args in [vec![format!("{plugin}:go-offline")],
-                 vec![format!("{plugin}:copy-dependencies"),format!("-DoutputDirectory={}",path.display()),"-Dmdep.useRepositoryLayout=true".to_owned()]]{
-        let status=Command::new("mvn").current_dir(&project).arg("-B").args(args).status().context("Maven unavailable")?;
-        ensure!(status.success(),"Maven dependency resolution failed");
-    }
-    fs::create_dir_all(&path)?;
-    let files=dependency_hashes(&project)?;
-    let mut count=0;
-    for name in files.keys().filter(|n|n.ends_with("-mule-plugin.jar")){
-        super::inspect(&path.join(name),&project.join("target/mulec-metadata"))?;count+=1;
-    }
-    let record=Receipt{pom_sha256:file_hash(&pom)?,files};
-    fs::write(receipt,serde_json::to_vec_pretty(&record)?)?;
-    println!("Prepared {count} connector JARs; dependency receipt written."); Ok(())
-}
-pub(super) fn verify_prepared(project:&Path,pom:&[u8])->Result<()>{
-    let receipt:Receipt=serde_json::from_slice(&fs::read(project.join(RECEIPT)).context("Run mulec prepare first")?)?;
-    ensure!(digest(pom)==receipt.pom_sha256,"POM changed; prepare dependencies again");
-    ensure!(file_hash(&project.join("pom.xml"))?==receipt.pom_sha256,"Prepared project POM changed");
-    ensure!(dependency_hashes(project)?==receipt.files,"Prepared dependencies changed or missing");
+pub(super) fn prepare(project: &Path) -> Result<()> {
+    let project = project.canonicalize()?;
+    let pom = project.join("pom.xml");
+    let before = file_hash(&pom).context("Project pom.xml is required")?;
+    let target = project.join("target");
+    fs::create_dir_all(&target)?;
+    let workspace = tempfile::tempdir_in(&target)?;
+    super::models::resolve_dependencies(&project, workspace.path(), false)?;
+    let models = super::models::cache_dependencies(workspace.path(), None)?;
+    ensure!(file_hash(&pom)? == before, "POM changed during preparation. Run rusty prepare again.");
+    let mut receipt = tempfile::NamedTempFile::new_in(target)?;
+    serde_json::to_writer(&mut receipt, &Receipt { pom_sha256: before, models })?;
+    receipt.persist(project.join(RECEIPT))?;
+    println!("Prepared connector models for {}", project.display());
     Ok(())
 }
-pub(super) fn verify_registry_artifacts(project:&Path, pom:&[u8], registry:&super::Registry)->Result<()>{
-    let receipt:Receipt=serde_json::from_slice(&fs::read(project.join(RECEIPT))?)?;
-    let doc=roxmltree::Document::parse(std::str::from_utf8(pom)?)?;
-    let ns="http://maven.apache.org/POM/4.0.0";
-    let dependencies=doc.root_element().children().find(|n|n.has_tag_name((ns,"dependencies")));
-    for module in registry.modules.values(){
-        if let (Some(dep),Some(expected))=(&module.dependency,&module.artifact_sha256){
-            let selected=dependencies.is_some_and(|d|d.children().filter(|n|n.has_tag_name((ns,"dependency"))).any(|n|{
-                let value=|local|n.children().find(|c|c.has_tag_name((ns,local))).and_then(|c|c.text());
-                value("groupId")==Some(dep.group.as_str())&&value("artifactId")==Some(dep.artifact.as_str())&&value("version")==Some(dep.version.as_str())
-            }));
-            if selected{
-                let path=format!("{}/{}/{}/{}-{}-mule-plugin.jar",dep.group.replace('.',"/"),dep.artifact,dep.version,dep.artifact,dep.version);
-                ensure!(receipt.files.get(&path)==Some(expected),"Imported metadata does not match prepared JAR: {path}");
+
+pub(super) fn prepared_models(project: &Path) -> Result<Vec<super::models::ModelKey>> {
+    let receipt: Receipt = serde_json::from_slice(&fs::read(project.join(RECEIPT))
+        .context("Run rusty prepare for this project first")?)?;
+    ensure!(file_hash(&project.join("pom.xml"))? == receipt.pom_sha256, "POM changed. Run rusty prepare again.");
+    Ok(receipt.models)
+}
+
+pub(super) fn verify_artifacts(project: &Path) -> Result<()> {
+    prepared_models(project)?;
+    Ok(())
+}
+
+pub(super) fn add_project_files(project: &Path, files: &mut Map<Vec<u8>>) -> Result<()> {
+    files.insert("pom.xml".into(), fs::read(project.join("pom.xml"))?);
+    let descriptor = project.join("mule-artifact.json");
+    let descriptor = if descriptor.exists() {
+        fs::read(descriptor)?
+    } else {
+        serde_json::to_vec_pretty(&serde_json::json!({ "minMuleVersion": "4.9.0" }))?
+    };
+    files.insert("mule-artifact.json".into(), descriptor);
+    let settings = project.join(".mvn");
+    let mut paths = Vec::new();
+    walk(project, &settings, &mut paths)?;
+    for path in paths {
+        files.insert(relative(project, &path)?, fs::read(&path)?);
+    }
+    Ok(())
+}
+
+pub(super) fn write_into(output: &Path, files: Map<Vec<u8>>) -> Result<()> {
+    let mut pending = Vec::new();
+    for (name, bytes) in files {
+        safe_relative(Path::new(&name))?;
+        let path = output.join(name);
+        for parent in path.ancestors().skip(1).take_while(|parent| *parent != output) {
+            match fs::symlink_metadata(parent) {
+                Ok(metadata) if !metadata.is_dir() =>
+                    bail!("Cannot generate into {}", parent.display()),
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
             }
         }
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() && fs::read(&path)? == bytes => continue,
+            Ok(_) => bail!("Cannot generate over existing path: {}", path.display()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        pending.push((path, bytes));
     }
-    Ok(())
-}
-pub(super) fn verify_emit(project: &Path, xml: &[u8], registry: &super::Registry) -> Result<()> {
-    let pom = fs::read(project.join("pom.xml")).context("Project POM unavailable")?;
-    verify_prepared(project, &pom)?;
-    let receipt: Receipt = serde_json::from_slice(&fs::read(project.join(RECEIPT))?)?;
-    let document = roxmltree::Document::parse(std::str::from_utf8(xml)?)?;
-    for namespace in document.root_element().namespaces() {
-        let Some(module) = namespace.name().and_then(|prefix| registry.modules.get(prefix)) else {
-            continue;
-        };
-        let Some(dep) = &module.dependency else { continue };
-        let path = format!("{}/{}/{}/{}-{}-mule-plugin.jar",
-            dep.group.replace('.', "/"), dep.artifact, dep.version, dep.artifact, dep.version);
-        let actual = receipt.files.get(&path).with_context(|| {
-            format!("Connector {}:{}:{} is absent from the prepared Maven dependencies",
-                dep.group, dep.artifact, dep.version)
-        })?;
-        if let Some(expected) = &module.artifact_sha256 {
-            ensure!(actual == expected, "Imported metadata does not match prepared JAR: {path}");
+    let mut created = Vec::new();
+    let result = (|| -> Result<()> {
+        for (path, bytes) in pending {
+            fs::create_dir_all(path.parent().context("Output has no parent directory")?)?;
+            let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&path)?;
+            created.push(path);
+            file.write_all(&bytes)?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        for path in created {
+            let _ = fs::remove_file(path);
         }
     }
-    Ok(())
+    result
 }
-pub(super) fn write_new(output:&Path, files:Map<Vec<u8>>)->Result<()>{
-    ensure!(!output.exists(),"Output must be a new directory");
-    for name in files.keys(){safe_relative(Path::new(name))?;}
-    // All inputs have already been validated. Never overwrite existing project files.
-    fs::create_dir(output)?;
-    for (name,bytes) in files{let p=output.join(name);fs::create_dir_all(p.parent().context("No parent")?)?;fs::write(p,bytes)?;}
-    Ok(())
+
+pub(super) fn write_new(output: &Path, files: Map<Vec<u8>>) -> Result<()> {
+    fs::create_dir(output).with_context(|| format!("Cannot create {}", output.display()))?;
+    write_into(output, files)
 }
 
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
@@ -237,15 +240,15 @@ pub(super) fn reverse(project:&Path,output:&Path)->Result<()>{
     }
     ensure!(!xml_files.is_empty(),"No Mule XML found");
     ensure!(!output.exists(),"YAML already exists");
-    let manifest=Manifest{format:"mulec-roundtrip-v1".into(),source_files,xml_files};
+    let manifest=Manifest{format:"rusty-roundtrip-v1".into(),source_files,xml_files};
     fs::write(output,serde_yaml::to_string(&manifest)?)?;
     println!("Exported {} XML documents.",manifest.xml_files.len());Ok(())
 }
 pub(super) fn restore(project:&Path,input:&Path,output:&Path)->Result<()>{
     let m:Manifest=load(input)?;
-    ensure!(m.format=="mulec-roundtrip-v1","Unknown structural YAML format");
+    ensure!(matches!(m.format.as_str(), "rusty-roundtrip-v1" | "mulec-roundtrip-v1"),"Unknown structural YAML format");
     let mut files=project_files(project)?;
-    verify_prepared(project,&files["pom.xml"])?;
+    verify_artifacts(project)?;
     let hashes:Map<String>=files.iter().map(|(k,v)|(k.clone(),digest(v))).collect();
     ensure!(hashes==m.source_files,"Source project changed since reverse; export again");
     ensure!(files.keys().filter(|n|mule_xml(n)).eq(m.xml_files.keys()),"XML file set differs; adding/deleting documents is not supported");

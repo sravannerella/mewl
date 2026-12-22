@@ -1,5 +1,6 @@
 [package]
-name = "mulec"
+name = "rusty"
+authors = ["Sravan Nerella"]
 version = "0.2.0"
 edition = "2021"
 
@@ -12,6 +13,9 @@ serde_yaml = "0.9"
 sha2 = "0.10"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 roxmltree = "0.20"
+rusqlite = { version = "0.37", features = ["bundled"] }
+dirs = "6"
+tempfile = "3"
 
 [profile.release]
 opt-level = "z"

@@ -1,48 +1,38 @@
-# Mule Rusty
+# Rusty
 
-Mule Rusty turns `application.yml` into Mule XML. The Rust CLI (`mulec`) and VS Code extension use the same connector registry to catch errors as you edit.
+Rusty generates Mule XML from YAML. The CLI and VS Code extension share connector models stored in a local SQLite database.
 
-## Install and validate
+## Install
 
-Install Rust, then run these commands from the repository root.
+A prebuilt `rusty` binary runs without Rust. To build and install from source, install Rust and run `cargo install --path . --locked`. Put the binary on PATH so VS Code can find it.
 
-```sh
-cargo install --path . --locked
-mulec validate examples/application.yml
-```
+`fetch` and `prepare` need Maven and a JDK (17 or newer) to load connector metadata. Validation, completion, and XML generation use the local cache.
 
-The CLI looks for `registry.yml` next to the YAML file. Use `--registry` to choose a different registry or `--json` for machine-readable errors.
+## Commands
 
-## Generate Mule XML
+| Command | What it does |
+| --- | --- |
+| `rusty fetch http [version]` | Downloads and caches a connector globally. Omit the version for the latest release. Use `group:artifact` for other Maven coordinates. |
+| `rusty prepare [project]` | Resolves the project's `pom.xml` and caches the exact connector versions Maven selected. Re-run after changing dependencies, parents, or active profiles. |
+| `rusty validate greeting.yaml` | Checks the YAML against the cache. Add `--json` for agents and scripts. |
+| `rusty emit greeting.yaml --project my-app` | Writes flow XML, `global.xml` when needed, and resources into an existing prepared Maven project. |
+| `rusty plan greeting.yaml --output deps` | Creates a starter `pom.xml` for a new project from the connectors used in the YAML. |
+| `rusty generate greeting.yaml --prepared deps --output app` | Creates a new Mule project using a prepared POM, the generated XML, and the resources. |
 
-Install Maven and a Mule-compatible JDK, and configure your Mule Maven repositories. These commands generate XML for an existing Mule project.
-
-```sh
-mulec prepare /path/to/mule-project
-mulec emit examples/application.yml --project /path/to/mule-project --output application.xml
-```
-
-`prepare` resolves dependencies from the project's `pom.xml`. `emit` writes a new XML file. Copy it into `src/main/mule` and place any referenced resources under `src/main/resources`.
-
-These commands generate a complete project from the included example.
+## Try the example
 
 ```sh
-mulec plan examples/application.yml --registry examples/registry.yml --output deps
-mulec prepare deps
-mulec generate examples/application.yml --registry examples/registry.yml --prepared deps --output app
+rusty fetch http 1.10.3
+rusty validate examples/greeting.yaml
+rusty plan examples/greeting.yaml --output deps
+rusty prepare deps
+rusty generate examples/greeting.yaml --prepared deps --output app
 ```
 
-Run `mvn verify` from `app` to build and test it. The example uses a hand-authored registry, and its MUnit tests require access to the Mule EE Maven repository.
+Keep connector dependencies in `pom.xml` so Maven and Rusty use the same versions. You can name the flow YAML anything. The example loads `resources/config.yaml` through `global.xml`, and uses `${...}` references in the flow definition. Use deployment properties or a Mule Secure Configuration Properties connector with `${secure::key}` references for secrets. Rusty creates output folders and preserves existing files. Use `resources/` next to the YAML or the Maven project's `src/main/resources/` for inputs.
 
-## Use the VS Code extension
+The connector cache retains versions across projects. Rusty imports Mule Java extension models and their generated schemas, or embedded models with matching schemas. `RUSTY_HOME` can override the cache location.
 
-Install the CLI and Node.js, then run these commands from the repository root.
+## VS Code
 
-```sh
-npm --prefix vscode ci
-code --extensionDevelopmentPath="$PWD/vscode" .
-```
-
-Open `examples/application.yml` in the Extension Development Host and edit it to see live diagnostics. If VS Code cannot find `mulec`, set `rustyMule.executable` to its full path.
-
-Run `mulec --help` for other commands or `cargo test --locked` to test the CLI.
+Install Rusty and the VSIX, then open the YAML. Press **Ctrl+Space** for component names, parameters, and available values. Mule applies omitted defaults. Use the [extension setup guide](vscode/README.md) to run from source.

@@ -1,7 +1,14 @@
-# Rusty Mule YAML
+# Rusty for VS Code
 
-Open an `application.yml` or `application.yaml` in a trusted VS Code workspace. The extension validates the live buffer with the Rust CLI and displays diagnostics in Problems and in the editor. It refreshes when a workspace YAML file changes so registry edits are picked up.
+Published by Sravan Nerella.
 
-Install the CLI from the parent directory with `cargo install --path . --locked`. Put `mulec` on PATH or set `rustyMule.executable` to its absolute path. The registry defaults to `registry.yml` next to the application. Use `rustyMule.registry` for a different file.
+Install the Rusty CLI and put `rusty` on PATH, or set `rusty.executable` to its full path. Open a YAML file with a `flows` or `format_version` field in a trusted workspace. Rusty shows errors as you edit. Press **Ctrl+Space** for connector components, required and optional parameters, and supported values.
 
-For extension development, run `npm ci` in this directory and launch VS Code with `code --extensionDevelopmentPath="$PWD"`.
+Run `rusty prepare` in an existing Mule project or `rusty fetch http` for a standalone YAML file. Use **Rusty: Refresh Diagnostics** after updating the cache from a terminal.
+
+To run the extension from source, install Node.js and run these commands from the repository root.
+
+```sh
+npm --prefix vscode ci
+code --extensionDevelopmentPath="$PWD/vscode" .
+```

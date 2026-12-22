@@ -1,4 +1,6 @@
-use super::{compile_validated, load, rule, split, App, FlowKind, Map, Node, Registry, Role};
+use super::{
+    compile_validated, models, rule, split, App, FlowKind, Map, Node, Registry, Role, Rule,
+};
 use anyhow::{bail, Result};
 use serde::Serialize;
 use std::{
@@ -52,7 +54,13 @@ struct Model<'a> {
 }
 
 impl Model<'_> {
-    fn node(&self, node: &Node, role: Role, depth: usize) -> Vec<Diagnostic> {
+    fn node(
+        &self,
+        node: &Node,
+        role: Role,
+        depth: usize,
+        inline: Option<&Rule>,
+    ) -> Vec<Diagnostic> {
         use Segment::{Field, Index, Key};
 
         if depth >= 80 {
@@ -61,16 +69,21 @@ impl Model<'_> {
                 "Component nesting limit exceeded",
             )];
         }
-        let definition = match rule(self.registry, &node.component) {
+        let definition = match inline
+            .map(Ok)
+            .unwrap_or_else(|| rule(self.registry, &node.component))
+        {
             Ok(definition) => definition,
             Err(error) => {
-                return vec![
-                    Diagnostic::new("unknown-component", error.to_string()).at(Key("component"))
-                ]
+                return vec![Diagnostic::new(
+                    "unknown-component",
+                    format!("{error}. Load its model with rusty fetch or rusty prepare."),
+                )
+                .at(Key("component"))]
             }
         };
         let mut diagnostics = Vec::new();
-        if definition.role != role {
+        if role != Role::Child && definition.role != role {
             diagnostics.push(
                 Diagnostic::new(
                     "component-role",
@@ -83,7 +96,7 @@ impl Model<'_> {
             );
         }
         for key in &definition.required {
-            if !node.attrs.contains_key(key) {
+            if node.attrs.get(key).is_none_or(String::is_empty) {
                 diagnostics.push(
                     Diagnostic::new(
                         "required-parameter",
@@ -93,7 +106,7 @@ impl Model<'_> {
                 );
             }
         }
-        for key in node.attrs.keys() {
+        for (key, value) in &node.attrs {
             if !definition.required.contains(key) && !definition.optional.contains(key) {
                 let allowed = definition
                     .required
@@ -114,6 +127,33 @@ impl Model<'_> {
                     .at(Key("parameters")),
                 );
             }
+            if let Some(parameter) = definition.parameters.get(key) {
+                let placeholder = value.contains("${");
+                let expression = value.starts_with("#[") && value.ends_with(']');
+                if expression && parameter.literal_only {
+                    diagnostics.push(
+                        Diagnostic::new(
+                            "literal-parameter",
+                            format!("`{key}` requires a literal value."),
+                        )
+                        .at(Field(key.clone()))
+                        .at(Key("parameters")),
+                    );
+                } else if !placeholder
+                    && !expression
+                    && !parameter.choices.is_empty()
+                    && !parameter.choices.contains(value)
+                {
+                    diagnostics.push(
+                        Diagnostic::new(
+                            "invalid-value",
+                            format!("`{key}` accepts {}.", parameter.choices.join(", ")),
+                        )
+                        .at(Field(key.clone()))
+                        .at(Key("parameters")),
+                    );
+                }
+            }
         }
         let mut reference = |key: &'static str, code, check: &dyn Fn(&str) -> Option<String>| {
             if let Some(message) = node.attrs.get(key).and_then(|value| check(value)) {
@@ -129,9 +169,24 @@ impl Model<'_> {
             "config-reference",
             &|value| match self.configs.get(value) {
                 None => Some(format!("Unknown configuration `{value}`.")),
-                Some(prefix) if !node.component.starts_with(&format!("{prefix}:")) => Some(
-                    format!("Configuration `{value}` belongs to module `{prefix}`."),
-                ),
+                Some(kind)
+                    if !definition.allowed_config_types.is_empty()
+                        && !definition
+                            .allowed_config_types
+                            .iter()
+                            .any(|allowed| allowed == kind) =>
+                {
+                    Some(format!(
+                        "Configuration `{value}` is `{kind}`. Expected {}.",
+                        definition.allowed_config_types.join(", ")
+                    ))
+                }
+                Some(kind)
+                    if split(kind).ok().map(|(prefix, _)| prefix)
+                        != split(&node.component).ok().map(|(prefix, _)| prefix) =>
+                {
+                    Some(format!("Configuration `{value}` belongs to `{kind}`."))
+                }
                 _ => None,
             },
         );
@@ -143,6 +198,15 @@ impl Model<'_> {
         reference("resource", "resource-reference", &|value| {
             (!self.resources.contains(value)).then(|| format!("Undeclared resource `{value}`."))
         });
+        if node.text.is_some() && (!definition.allows_text || !node.children.is_empty()) {
+            diagnostics.push(
+                Diagnostic::new(
+                    "unexpected-text",
+                    format!("{} does not accept text here.", node.component),
+                )
+                .at(Key("text")),
+            );
+        }
         for required in &definition.required_children {
             if !node
                 .children
@@ -172,9 +236,14 @@ impl Model<'_> {
                 continue;
             }
             diagnostics.extend(
-                self.node(child, Role::Child, depth + 1)
-                    .into_iter()
-                    .map(|diagnostic| diagnostic.at(Index(index)).at(Key("children"))),
+                self.node(
+                    child,
+                    Role::Child,
+                    depth + 1,
+                    definition.children_by_element.get(&child.component),
+                )
+                .into_iter()
+                .map(|diagnostic| diagnostic.at(Index(index)).at(Key("children"))),
             );
         }
         diagnostics
@@ -185,7 +254,7 @@ impl Model<'_> {
             .iter()
             .enumerate()
             .flat_map(|(index, node)| {
-                self.node(node, role.clone(), 0)
+                self.node(node, role.clone(), 0, None)
                     .into_iter()
                     .map(move |diagnostic| {
                         diagnostic.at(Segment::Index(index)).at(Segment::Key(key))
@@ -209,13 +278,15 @@ fn validate(app: &App, registry: &Registry) -> Vec<Diagnostic> {
         configs: app
             .configs
             .iter()
-            .filter_map(|node| {
-                let (prefix, _) = split(&node.component).ok()?;
-                Some((node.attrs.get("name")?.clone(), prefix))
-            })
+            .filter_map(|node| Some((node.attrs.get("name")?.clone(), node.component.as_str())))
             .collect(),
         flows: app.flows.iter().map(|flow| flow.name.as_str()).collect(),
-        resources: app.resources.iter().map(String::as_str).collect(),
+        resources: app
+            .resources
+            .iter()
+            .chain(&app.properties)
+            .map(String::as_str)
+            .collect(),
     };
     let mut diagnostics = model.nodes(&app.configs, Role::Config, "configs");
     if app.flows.is_empty() {
@@ -236,7 +307,7 @@ fn validate(app: &App, registry: &Registry) -> Vec<Diagnostic> {
         match (&flow.kind, &flow.source) {
             (FlowKind::Flow, Some(source)) => errors.extend(
                 model
-                    .node(source, Role::Source, 0)
+                    .node(source, Role::Source, 0, None)
                     .into_iter()
                     .map(|d| d.at(Key("source"))),
             ),
@@ -277,20 +348,6 @@ fn validate(app: &App, registry: &Registry) -> Vec<Diagnostic> {
                 .map(|d| d.at(Index(index)).at(Key("flows"))),
         );
     }
-    for (index, test) in app.tests.iter().enumerate() {
-        let mut errors = model.nodes(&test.behavior, Role::Processor, "behavior");
-        if !model.flows.contains(test.flow.as_str()) {
-            errors.push(
-                Diagnostic::new("test-flow", format!("Unknown flow `{}`.", test.flow))
-                    .at(Key("flow")),
-            );
-        }
-        diagnostics.extend(
-            errors
-                .into_iter()
-                .map(|d| d.at(Index(index)).at(Key("tests"))),
-        );
-    }
     diagnostics
 }
 
@@ -309,7 +366,7 @@ pub(super) fn checked_compile(app: &App, registry: &Registry, base: &Path) -> Re
     compile_validated(app, registry, base)
 }
 
-pub(super) fn run(input: &Path, registry: &Path, json: bool, stdin: bool) -> Result<()> {
+pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool) -> Result<()> {
     let result = (|| -> Result<(Vec<Diagnostic>, usize)> {
         let bytes = if stdin {
             let mut bytes = Vec::new();
@@ -329,9 +386,9 @@ pub(super) fn run(input: &Path, registry: &Path, json: bool, stdin: bool) -> Res
                 return Ok((vec![diagnostic], 0));
             }
         };
-        let registry: Registry = match load(registry) {
+        let registry = match models::registry(project) {
             Ok(registry) => registry,
-            Err(error) => return Ok((vec![Diagnostic::new("registry", format!("{error:#}"))], 0)),
+            Err(error) => return Ok((vec![Diagnostic::new("model", format!("{error:#}"))], 0)),
         };
         let diagnostics = validate(&app, &registry);
         if !diagnostics.is_empty() {
