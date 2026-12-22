@@ -493,9 +493,24 @@ pub(super) fn init(project: &Path) -> Result<()> {
     let mut mule_paths = Vec::new();
     walk(&project, &project.join("src/main/mule"), &mut mule_paths)?;
     let existing_xml = mule_paths.iter().any(|path| path.extension().is_some_and(|ext| ext == "xml"));
+    let has_pom = project.join("pom.xml").is_file();
+    let has_descriptor = project.join("mule-artifact.json").is_file();
+    if !existing_xml && !has_pom && !has_descriptor {
+        let name = "application.yaml";
+        if !project.join(name).exists() {
+            write_into(&project, Map::from([(
+                name.into(),
+                include_bytes!("templates/application.yaml").to_vec(),
+            )]))?;
+            println!("Created {name}. Run mewl generate {name} to create the Mule project.");
+        } else {
+            println!("{name} is ready. Run mewl generate {name} to create the Mule project.");
+        }
+        return Ok(());
+    }
     let mut pending = Map::new();
     add_logging_default(None, &project, &mut pending)?;
-    if existing_xml && project.join("pom.xml").is_file() {
+    if existing_xml && has_pom {
         prepare(&project)?;
         let mut files = project_files(&project)?;
         let registry = super::models::registry(Some(&project))?;

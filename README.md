@@ -14,7 +14,7 @@ Run these commands from your Mule project directory. Replace `greeting.yaml` wit
 
 | Step | Command | Result |
 | --- | --- | --- |
-| Start or import a project | `mewl .` | Creates the health check starter, or resolves an existing Mule project’s POM and exports its XML to YAML. |
+| Start or import a project | `mewl .` | Creates only `application.yaml` in an empty directory. In an existing Mule project it prepares the POM and exports the XML to YAML. |
 | 1. Fetch a connector | `mewl fetch http 1.10.3` | Downloads the specified version and prints the SQLite model location. The version is required. |
 | 2. Create a POM | `mewl plan greeting.yaml` | Writes a formatted `pom.xml` in the current directory. Skip this step if you already have a POM. |
 | 3. Prepare the project | `mewl prepare` | Caches the versions resolved from the current POM. Run it again after changing Maven dependencies, parents, or active profiles. |
@@ -22,7 +22,7 @@ Run these commands from your Mule project directory. Replace `greeting.yaml` wit
 | 5. Generate the project | `mewl generate greeting.yaml` | Generates a new project or updates only the XML declared in the YAML when run in an existing project. |
 | 6. Build | `mvn package` | Builds the Mule application JAR. |
 
-In a directory without a POM, `mewl generate greeting.yaml` can create both the POM and the Mule files using previously fetched models. With an existing POM, run `mewl prepare` before generation. Use `mewl model` to review the cached models as JSON. Set `MEWL_HOME` to choose the cache directory.
+Start in an empty directory with `mewl .`, edit `application.yaml`, then run `mewl generate application.yaml` to create the Mule project. The starter YAML uses inline DataWeave. When your YAML uses connectors, fetch their versions before generation. With an existing POM, run `mewl prepare` before generation. Use `mewl model` to review the cached models as JSON. Set `MEWL_HOME` to choose the cache directory.
 
 ## Arrange your flow files
 

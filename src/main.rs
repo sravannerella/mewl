@@ -29,7 +29,7 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Scaffold a sample or export YAML from the current Mule project.
+    /// Start with YAML in a new directory or export an existing Mule project.
     #[command(name = ".")]
     Init,
     /// Remove this binary or an explicitly selected older prebuilt binary.
