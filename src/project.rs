@@ -80,7 +80,6 @@ pub(super) fn add_project_defaults(
     files: &mut Map<Vec<u8>>,
 ) -> Result<()> {
     const DESCRIPTOR: &str = "mule-artifact.json";
-    const LOGGING: &str = "src/main/resources/log4j2.xml";
     if !output.join(DESCRIPTOR).exists() {
         let input = source.map(|project| project.join(DESCRIPTOR)).filter(|path| path.exists());
         let mut descriptor: serde_json::Value = match input {
@@ -125,14 +124,7 @@ pub(super) fn add_project_defaults(
         files.insert(DESCRIPTOR.into(), bytes);
     }
 
-    if !files.contains_key(LOGGING) && !output.join(LOGGING).exists() {
-        let input = source.map(|project| project.join(LOGGING)).filter(|path| path.exists());
-        let bytes = match input {
-            Some(path) => fs::read(path)?,
-            None => include_bytes!("templates/log4j2.xml").to_vec(),
-        };
-        files.insert(LOGGING.into(), bytes);
-    }
+    add_logging_default(source, output, files)?;
 
     if let Some(project) = source {
         let mut paths = Vec::new();
@@ -140,6 +132,23 @@ pub(super) fn add_project_defaults(
         for path in paths {
             files.insert(relative(project, &path)?, fs::read(&path)?);
         }
+    }
+    Ok(())
+}
+
+pub(super) fn add_logging_default(
+    source: Option<&Path>,
+    output: &Path,
+    files: &mut Map<Vec<u8>>,
+) -> Result<()> {
+    const LOGGING: &str = "src/main/resources/log4j2.xml";
+    if !files.contains_key(LOGGING) && !output.join(LOGGING).exists() {
+        let input = source.map(|project| project.join(LOGGING)).filter(|path| path.exists());
+        let bytes = match input {
+            Some(path) => fs::read(path)?,
+            None => include_bytes!("templates/log4j2.xml").to_vec(),
+        };
+        files.insert(LOGGING.into(), bytes);
     }
     Ok(())
 }

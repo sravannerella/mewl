@@ -27,7 +27,7 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Create a sample src/main/mule/application.xml in the current directory.
+    /// Create a sample Mule application XML and default Log4j configuration.
     #[command(name = ".")]
     Init,
     /// Remove this binary or an explicitly selected older prebuilt binary.
@@ -690,15 +690,18 @@ fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> 
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Init => {
-            let path = "src/main/mule/application.xml";
-            project::write_into(
-                Path::new("."),
-                Map::from([(
-                    path.into(),
+            let directory = Path::new(".");
+            let application = "src/main/mule/application.xml";
+            let mut files = Map::new();
+            if !directory.join(application).exists() {
+                files.insert(
+                    application.into(),
                     include_bytes!("templates/application.xml").to_vec(),
-                )]),
-            )?;
-            println!("Sample Mule flow at {path}");
+                );
+            }
+            project::add_logging_default(None, directory, &mut files)?;
+            project::write_into(directory, files)?;
+            println!("Starter Mule XML and Log4j configuration are ready under src/main");
             Ok(())
         }
 

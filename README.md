@@ -14,7 +14,7 @@ Run these commands from your Mule project directory. Replace `greeting.yaml` wit
 
 | Step | Command | Result |
 | --- | --- | --- |
-| Optional starter XML | `mewl .` | Creates `src/main/mule/application.xml`. |
+| Optional starter files | `mewl .` | Creates `src/main/mule/application.xml` and `src/main/resources/log4j2.xml` where missing. |
 | 1. Fetch a connector | `mewl fetch http 1.10.3` | Downloads the specified version and prints the SQLite model location. The version is required. |
 | 2. Create a POM | `mewl plan greeting.yaml` | Writes a formatted `pom.xml` in the current directory. Skip this step if you already have a POM. |
 | 3. Prepare the project | `mewl prepare` | Caches the versions resolved from the current POM. Run it again after changing Maven dependencies, parents, or active profiles. |
