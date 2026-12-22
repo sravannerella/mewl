@@ -4,9 +4,27 @@ const path = require("node:path");
 const vscode = require("vscode");
 const { isMap, isPair, parseDocument, visit } = require("yaml");
 
+const { documentKind, formatYaml } = require("./language");
+
+const muleDocuments = ["yaml", "mewl"].map(language => ({ language, scheme: "file" }));
+
 function isApplication(document) {
-  return document.uri.scheme === "file" && document.languageId === "yaml" &&
-    /^(?:format_version|flows|files)\s*:/m.test(document.getText());
+  return document.uri.scheme === "file" && ["yaml", "mewl"].includes(document.languageId) &&
+    documentKind(document.getText(), document.languageId) === "application";
+}
+
+function formatDocument(document, _options, token) {
+  const source = document.getText();
+  if (token.isCancellationRequested || !documentKind(source, document.languageId)) {
+    return [];
+  }
+  const eol = document.eol === vscode.EndOfLine.CRLF ? "\r\n" : "\n";
+  const formatted = formatYaml(source, eol);
+  if (formatted === undefined || formatted === source) {
+    return [];
+  }
+  const range = new vscode.Range(document.positionAt(0), document.positionAt(source.length));
+  return [vscode.TextEdit.replace(range, formatted)];
 }
 
 function cli(document, args, source, callback) {
@@ -32,6 +50,26 @@ function projectFor(file) {
     }
     folder = parent;
   }
+}
+
+function readModel(document, token) {
+  const project = projectFor(document.fileName);
+  const args = project ? ["model", "--project", project] : ["model"];
+  return new Promise(resolve => {
+    const child = cli(document, args, undefined, (error, stdout) => {
+      cancellation.dispose();
+      if (error || token.isCancellationRequested) {
+        return resolve(null);
+      }
+      try {
+        const model = JSON.parse(stdout);
+        return resolve(model?.modules ? model : null);
+      } catch {
+        return resolve(null);
+      }
+    });
+    const cancellation = token.onCancellationRequested(() => child.kill());
+  });
 }
 
 function activate(context) {
@@ -94,30 +132,34 @@ function activate(context) {
   const watcher = vscode.workspace.createFileSystemWatcher("**/{pom.xml,mewl-models.json,rusty-models.json}");
   context.subscriptions.push(diagnostics, output, watcher,
     vscode.commands.registerCommand("mewl.refresh", refresh),
-    vscode.languages.registerCompletionItemProvider({ language: "yaml", scheme: "file" }, {
+    vscode.languages.registerDocumentFormattingEditProvider(
+      [...muleDocuments, { language: "mewl", scheme: "untitled" }],
+      { provideDocumentFormattingEdits: formatDocument },
+    ),
+    vscode.languages.registerCompletionItemProvider(muleDocuments, {
       async provideCompletionItems(document, position, token) {
-        if (!isApplication(document)) {
+        if (!isApplication(document) || token.isCancellationRequested) {
           return [];
         }
-        const project = projectFor(document.fileName);
-        const args = project ? ["model", "--project", project] : ["model"];
-        const model = await new Promise(resolve => {
-          const child = cli(document, args, undefined, (error, stdout) => {
-            cancelRequest.dispose();
-            if (error || token.isCancellationRequested) {
-              return resolve(null);
-            }
-            try {
-              return resolve(JSON.parse(stdout));
-            } catch {
-              return resolve(null);
-            }
-          });
-          const cancelRequest = token.onCancellationRequested(() => child.kill());
-        });
-        return model ? completions(document, position, model) : [];
+        const version = document.version;
+        const model = await readModel(document, token);
+        return model && version === document.version ? completions(document, position, model) : [];
       },
     }, ":"),
+    vscode.languages.registerHoverProvider(muleDocuments, {
+      async provideHover(document, position, token) {
+        if (!isApplication(document) || token.isCancellationRequested) {
+          return undefined;
+        }
+        const field = hoveredField(document, position);
+        if (!field) {
+          return undefined;
+        }
+        const version = document.version;
+        const model = await readModel(document, token);
+        return model && version === document.version ? modelHover(document, field, model) : undefined;
+      },
+    }),
     vscode.workspace.onDidOpenTextDocument(schedule),
     vscode.workspace.onDidChangeTextDocument(event => schedule(event.document)),
     vscode.workspace.onDidCloseTextDocument(document => {
@@ -141,6 +183,83 @@ function componentRule(model, id, parent) {
   }
   return parent?.children_by_element?.[id] ??
     model.modules[id.slice(0, colon)]?.components[id.slice(colon + 1)];
+}
+
+function ancestorComponents(parents) {
+  return parents.filter(parent => isMap(parent) && typeof parent.get("component") === "string")
+    .map(parent => parent.get("component"));
+}
+
+function parentRule(model, components) {
+  return components.reduce((rule, component) => componentRule(model, component, rule), undefined);
+}
+
+function hoveredField(document, position) {
+  const yaml = parseDocument(document.getText());
+  const offset = document.offsetAt(position);
+  const containsCursor = node => node?.range && offset >= node.range[0] && offset < node.range[1];
+  let field;
+  visit(yaml, {
+    Map(_key, map, parents) {
+      const component = map.get("component", true);
+      if (typeof component?.value !== "string") {
+        return;
+      }
+      const parameters = map.get("parameters", true) ?? map.get("attrs", true);
+      const parameter = isMap(parameters) && parameters.items.find(pair =>
+        containsCursor(pair.key) || containsCursor(pair.value));
+      const hoverNode = parameter
+        ? (containsCursor(parameter.key) ? parameter.key : parameter.value)
+        : component;
+      if (containsCursor(hoverNode)) {
+        field = {
+          component: component.value,
+          parameter: parameter?.key?.value,
+          ancestors: ancestorComponents(parents),
+          range: hoverNode.range,
+        };
+      }
+    },
+  });
+  return field;
+}
+
+function modelHover(document, field, model) {
+  const rule = componentRule(model, field.component, parentRule(model, field.ancestors));
+  if (!rule) {
+    return undefined;
+  }
+  const contents = new vscode.MarkdownString();
+  if (field.parameter !== undefined) {
+    const required = rule.required.includes(field.parameter);
+    if (!required && !rule.optional.includes(field.parameter)) {
+      return undefined;
+    }
+    const metadata = rule.parameters?.[field.parameter];
+    contents.appendCodeblock(`${field.component} · ${field.parameter}`, "text");
+    contents.appendText(required ? "Required parameter" : "Optional parameter");
+    if (metadata?.default != null) {
+      contents.appendText(`\n\nDefault: ${metadata.default}`);
+    }
+    if (metadata?.choices?.length) {
+      contents.appendText(`\n\nAllowed values: ${metadata.choices.join(", ")}`);
+    }
+    if (metadata?.description) {
+      contents.appendText(`\n\n${metadata.description}`);
+    }
+  } else {
+    contents.appendCodeblock(field.component, "text");
+    contents.appendText(`Role: ${rule.role}`);
+    if (rule.required.length) {
+      contents.appendText(`\n\nRequired parameters: ${rule.required.join(", ")}`);
+    }
+    if (rule.required_children?.length) {
+      contents.appendText(`\n\nRequired children: ${rule.required_children.join(", ")}`);
+    }
+  }
+  return new vscode.Hover(contents, new vscode.Range(
+    document.positionAt(field.range[0]), document.positionAt(field.range[1]),
+  ));
 }
 
 function completionItem(label, kind, position, replacement, detail, documentation) {
@@ -186,11 +305,10 @@ function completions(document, position, model) {
       if (!mode || (context && context.offset > component.key.range[0])) {
         return;
       }
-      const ancestors = parents.filter(parent => isMap(parent) && typeof parent.get("component") === "string");
-      const parentRule = ancestors.reduce((rule, parent) => componentRule(model, parent.get("component"), rule), undefined);
+      const enclosingRule = parentRule(model, ancestorComponents(parents));
       const section = [...parents].reverse().find(parent => isPair(parent) &&
         ["source", "configs", "steps", "children"].includes(parent.key?.value))?.key?.value;
-      context = { offset: component.key.range[0], mode, parentRule, section, parameter, component: component.value?.value };
+      context = { offset: component.key.range[0], mode, parentRule: enclosingRule, section, parameter, component: component.value?.value };
     },
   });
 

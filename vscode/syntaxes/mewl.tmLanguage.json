@@ -1,0 +1,5 @@
+{
+  "name": "Mewl",
+  "scopeName": "source.mewl",
+  "patterns": [{ "include": "source.yaml" }]
+}

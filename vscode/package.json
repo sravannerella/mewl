@@ -2,16 +2,19 @@
   "name": "mewl",
   "displayName": "Mewl",
   "publisher": "sravan-nerella",
-  "description": "Validate and complete Mule YAML with Mewl connector models.",
-  "version": "0.3.0",
+  "description": "Mewl language support, connector-aware editing, and YAML formatting.",
+  "version": "0.4.0",
   "engines": {
     "vscode": "^1.85.0"
   },
   "categories": [
+    "Programming Languages",
+    "Formatters",
     "Linters"
   ],
   "activationEvents": [
-    "onLanguage:yaml"
+    "onLanguage:yaml",
+    "onLanguage:mewl"
   ],
   "main": "./extension.js",
   "extensionKind": [
@@ -39,6 +42,32 @@
           "scope": "resource",
           "description": "Path to the Mewl executable, or its name on PATH."
         }
+      }
+    },
+    "languages": [
+      {
+        "id": "mewl",
+        "aliases": [
+          "Mewl"
+        ],
+        "extensions": [
+          ".mewl",
+          ".mewl.yaml",
+          ".mewl.yml"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "mewl",
+        "scopeName": "source.mewl",
+        "path": "./syntaxes/mewl.tmLanguage.json"
+      }
+    ],
+    "configurationDefaults": {
+      "[mewl]": {
+        "editor.defaultFormatter": "sravan-nerella.mewl"
       }
     }
   },

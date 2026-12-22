@@ -53,7 +53,9 @@ For XML beyond the flow DSL, Mewl exports `application.snapshot.yaml`. Edit it a
 
 ## VS Code
 
-Install Mewl and the VSIX, then open the YAML. Press **Ctrl+Space** for component names, parameters, and available values. Mule applies omitted defaults. Use the [extension setup guide](vscode/README.md) to run from source.
+Install the VSIX and open a Mewl YAML file. Open a `.mewl.yaml` file or choose **Mewl** as the language mode to use Mewl as the default formatter. For a regular YAML file, choose **Format Document With… → Mewl**.
+
+With the CLI installed, Mewl uses the project's connector models for diagnostics, hovers, and **Ctrl+Space** completions. See the [extension setup guide](vscode/README.md).
 
 ## Uninstall
 
