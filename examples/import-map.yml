@@ -1,0 +1,5 @@
+prefix: demo
+schema_entry: META-INF/demo.xsd
+schema_uri: urn:example:demo/schema.xsd
+dependency: {group: com.example, artifact: demo-connector, version: "1.0.0"}
+roles: {echo: processor}

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?sample retain?>
+<m:mule xmlns:m="http://www.mulesoft.org/schema/mule/core"
+        xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+        xmlns:doc="http://www.mulesoft.org/schema/mule/documentation">
+  <!-- Keep comments and unfamiliar connector structures. -->
+  <m:flow name="example">
+    <m:logger doc:name="Logger" message="A &amp; B"/>
+    <ee:transform><ee:message><ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{ greeting: "hello" }]]></ee:set-payload></ee:message></ee:transform>
+    <m:flow-ref name="private"/>
+  </m:flow>
+  <m:flow name="private"><m:flow-ref name="normalize"/></m:flow>
+  <m:sub-flow name="normalize"><m:set-payload value="#[payload]"/></m:sub-flow>
+</m:mule>

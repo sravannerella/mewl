@@ -1,0 +1,377 @@
+use super::{compile_validated, load, rule, split, App, FlowKind, Map, Node, Registry, Role};
+use anyhow::{bail, Result};
+use serde::Serialize;
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::{self, Read},
+    path::Path,
+};
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Segment {
+    Key(&'static str),
+    Field(String),
+    Index(usize),
+}
+
+#[derive(Serialize)]
+struct Diagnostic {
+    code: &'static str,
+    message: String,
+    path: Vec<Segment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    column: Option<usize>,
+}
+
+impl Diagnostic {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            path: Vec::new(),
+            line: None,
+            column: None,
+        }
+    }
+
+    fn at(mut self, segment: Segment) -> Self {
+        self.path.insert(0, segment);
+        self
+    }
+}
+
+struct Model<'a> {
+    registry: &'a Registry,
+    configs: Map<&'a str>,
+    flows: BTreeSet<&'a str>,
+    resources: BTreeSet<&'a str>,
+}
+
+impl Model<'_> {
+    fn node(&self, node: &Node, role: Role, depth: usize) -> Vec<Diagnostic> {
+        use Segment::{Field, Index, Key};
+
+        if depth >= 80 {
+            return vec![Diagnostic::new(
+                "nesting-limit",
+                "Component nesting limit exceeded",
+            )];
+        }
+        let definition = match rule(self.registry, &node.component) {
+            Ok(definition) => definition,
+            Err(error) => {
+                return vec![
+                    Diagnostic::new("unknown-component", error.to_string()).at(Key("component"))
+                ]
+            }
+        };
+        let mut diagnostics = Vec::new();
+        if definition.role != role {
+            diagnostics.push(
+                Diagnostic::new(
+                    "component-role",
+                    format!(
+                        "{} cannot be used here. Expected a {role:?} component.",
+                        node.component
+                    ),
+                )
+                .at(Key("component")),
+            );
+        }
+        for key in &definition.required {
+            if !node.attrs.contains_key(key) {
+                diagnostics.push(
+                    Diagnostic::new(
+                        "required-parameter",
+                        format!("{} requires parameter `{key}`.", node.component),
+                    )
+                    .at(Key("parameters")),
+                );
+            }
+        }
+        for key in node.attrs.keys() {
+            if !definition.required.contains(key) && !definition.optional.contains(key) {
+                let allowed = definition
+                    .required
+                    .iter()
+                    .chain(&definition.optional)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                diagnostics.push(
+                    Diagnostic::new(
+                        "unknown-parameter",
+                        format!(
+                            "{} does not accept `{key}`. Allowed parameters: {allowed}",
+                            node.component
+                        ),
+                    )
+                    .at(Field(key.clone()))
+                    .at(Key("parameters")),
+                );
+            }
+        }
+        let mut reference = |key: &'static str, code, check: &dyn Fn(&str) -> Option<String>| {
+            if let Some(message) = node.attrs.get(key).and_then(|value| check(value)) {
+                diagnostics.push(
+                    Diagnostic::new(code, message)
+                        .at(Key(key))
+                        .at(Key("parameters")),
+                );
+            }
+        };
+        reference(
+            "config-ref",
+            "config-reference",
+            &|value| match self.configs.get(value) {
+                None => Some(format!("Unknown configuration `{value}`.")),
+                Some(prefix) if !node.component.starts_with(&format!("{prefix}:")) => Some(
+                    format!("Configuration `{value}` belongs to module `{prefix}`."),
+                ),
+                _ => None,
+            },
+        );
+        if node.component == "core:flow-ref" {
+            reference("name", "flow-reference", &|value| {
+                (!self.flows.contains(value)).then(|| format!("Unknown flow `{value}`."))
+            });
+        }
+        reference("resource", "resource-reference", &|value| {
+            (!self.resources.contains(value)).then(|| format!("Undeclared resource `{value}`."))
+        });
+        for required in &definition.required_children {
+            if !node
+                .children
+                .iter()
+                .any(|child| &child.component == required)
+            {
+                diagnostics.push(
+                    Diagnostic::new(
+                        "required-child",
+                        format!("{} requires child `{required}`.", node.component),
+                    )
+                    .at(Key("children")),
+                );
+            }
+        }
+        for (index, child) in node.children.iter().enumerate() {
+            if !definition.children.contains(&child.component) {
+                diagnostics.push(
+                    Diagnostic::new(
+                        "unexpected-child",
+                        format!("{} cannot contain {}.", node.component, child.component),
+                    )
+                    .at(Key("component"))
+                    .at(Index(index))
+                    .at(Key("children")),
+                );
+                continue;
+            }
+            diagnostics.extend(
+                self.node(child, Role::Child, depth + 1)
+                    .into_iter()
+                    .map(|diagnostic| diagnostic.at(Index(index)).at(Key("children"))),
+            );
+        }
+        diagnostics
+    }
+
+    fn nodes(&self, nodes: &[Node], role: Role, key: &'static str) -> Vec<Diagnostic> {
+        nodes
+            .iter()
+            .enumerate()
+            .flat_map(|(index, node)| {
+                self.node(node, role.clone(), 0)
+                    .into_iter()
+                    .map(move |diagnostic| {
+                        diagnostic.at(Segment::Index(index)).at(Segment::Key(key))
+                    })
+            })
+            .collect()
+    }
+}
+
+fn validate(app: &App, registry: &Registry) -> Vec<Diagnostic> {
+    use Segment::{Index, Key};
+
+    if app.format_version != 1 {
+        return vec![
+            Diagnostic::new("format-version", "Supported format_version is 1.")
+                .at(Key("format_version")),
+        ];
+    }
+    let model = Model {
+        registry,
+        configs: app
+            .configs
+            .iter()
+            .filter_map(|node| {
+                let (prefix, _) = split(&node.component).ok()?;
+                Some((node.attrs.get("name")?.clone(), prefix))
+            })
+            .collect(),
+        flows: app.flows.iter().map(|flow| flow.name.as_str()).collect(),
+        resources: app.resources.iter().map(String::as_str).collect(),
+    };
+    let mut diagnostics = model.nodes(&app.configs, Role::Config, "configs");
+    if app.flows.is_empty() {
+        diagnostics.push(Diagnostic::new("no-flows", "Add at least one flow.").at(Key("flows")));
+    }
+    let mut names = BTreeSet::new();
+    for (index, flow) in app.flows.iter().enumerate() {
+        let mut errors = Vec::new();
+        if !names.insert(&flow.name) {
+            errors.push(
+                Diagnostic::new("duplicate-flow", format!("Duplicate flow `{}`.", flow.name))
+                    .at(Key("name")),
+            );
+        }
+        if flow.steps.is_empty() {
+            errors.push(Diagnostic::new("empty-flow", "Add at least one step.").at(Key("steps")));
+        }
+        match (&flow.kind, &flow.source) {
+            (FlowKind::Flow, Some(source)) => errors.extend(
+                model
+                    .node(source, Role::Source, 0)
+                    .into_iter()
+                    .map(|d| d.at(Key("source"))),
+            ),
+            (FlowKind::Flow, None) => errors.push(
+                Diagnostic::new(
+                    "missing-source",
+                    "A flow requires a source. Use kind: private for a source-less flow.",
+                )
+                .at(Key("kind")),
+            ),
+            (_, Some(_)) => errors.push(
+                Diagnostic::new("unexpected-source", "Only kind: flow accepts a source.")
+                    .at(Key("source")),
+            ),
+            (_, None) => {}
+        }
+        if flow.kind == FlowKind::Subflow && !flow.on_error.is_empty() {
+            errors.push(
+                Diagnostic::new(
+                    "unexpected-handler",
+                    "A subflow cannot have an error handler.",
+                )
+                .at(Key("on_error")),
+            );
+        }
+        errors.extend(model.nodes(&flow.steps, Role::Processor, "steps"));
+        for (handler_index, handler) in flow.on_error.iter().enumerate() {
+            errors.extend(
+                model
+                    .nodes(&handler.steps, Role::Processor, "steps")
+                    .into_iter()
+                    .map(|d| d.at(Index(handler_index)).at(Key("on_error"))),
+            );
+        }
+        diagnostics.extend(
+            errors
+                .into_iter()
+                .map(|d| d.at(Index(index)).at(Key("flows"))),
+        );
+    }
+    for (index, test) in app.tests.iter().enumerate() {
+        let mut errors = model.nodes(&test.behavior, Role::Processor, "behavior");
+        if !model.flows.contains(test.flow.as_str()) {
+            errors.push(
+                Diagnostic::new("test-flow", format!("Unknown flow `{}`.", test.flow))
+                    .at(Key("flow")),
+            );
+        }
+        diagnostics.extend(
+            errors
+                .into_iter()
+                .map(|d| d.at(Index(index)).at(Key("tests"))),
+        );
+    }
+    diagnostics
+}
+
+pub(super) fn checked_compile(app: &App, registry: &Registry, base: &Path) -> Result<Map<Vec<u8>>> {
+    let errors = validate(app, registry);
+    if !errors.is_empty() {
+        bail!(
+            "{}",
+            errors
+                .iter()
+                .map(|d| d.message.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+    compile_validated(app, registry, base)
+}
+
+pub(super) fn run(input: &Path, registry: &Path, json: bool, stdin: bool) -> Result<()> {
+    let result = (|| -> Result<(Vec<Diagnostic>, usize)> {
+        let bytes = if stdin {
+            let mut bytes = Vec::new();
+            io::stdin().lock().read_to_end(&mut bytes)?;
+            bytes
+        } else {
+            fs::read(input)?
+        };
+        let app: App = match serde_yaml::from_slice(&bytes) {
+            Ok(app) => app,
+            Err(error) => {
+                let mut diagnostic = Diagnostic::new("invalid-yaml", error.to_string());
+                if let Some(location) = error.location() {
+                    diagnostic.line = Some(location.line());
+                    diagnostic.column = Some(location.column());
+                }
+                return Ok((vec![diagnostic], 0));
+            }
+        };
+        let registry: Registry = match load(registry) {
+            Ok(registry) => registry,
+            Err(error) => return Ok((vec![Diagnostic::new("registry", format!("{error:#}"))], 0)),
+        };
+        let diagnostics = validate(&app, &registry);
+        if !diagnostics.is_empty() {
+            return Ok((diagnostics, 0));
+        }
+        let base = input
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        match compile_validated(&app, &registry, base) {
+            Ok(files) => Ok((Vec::new(), files.len())),
+            Err(error) => Ok((
+                vec![Diagnostic::new("invalid-application", format!("{error:#}"))],
+                0,
+            )),
+        }
+    })();
+    let (diagnostics, count) =
+        result.unwrap_or_else(|error| (vec![Diagnostic::new("input", format!("{error:#}"))], 0));
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(
+                &serde_json::json!({ "version": 1, "diagnostics": diagnostics })
+            )?
+        );
+        if !diagnostics.is_empty() {
+            std::process::exit(1);
+        }
+    } else if !diagnostics.is_empty() {
+        bail!(
+            "{}",
+            diagnostics
+                .iter()
+                .map(|d| d.message.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    } else {
+        println!("Validated {count} generated artifacts (structural only)");
+    }
+    Ok(())
+}

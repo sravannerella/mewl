@@ -1,0 +1,6 @@
+target/
+node_modules/
+.mulec/
+*.vsix
+/app/
+/deps/

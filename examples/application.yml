@@ -1,0 +1,67 @@
+format_version: 1
+name: greeting-api
+group: com.example
+version: "1.0.0"
+mule_version: "4.9.0"
+mule_maven_plugin: "4.4.0"
+munit_version: "3.3.0"
+
+resources:
+  - dw/normalize.dwl
+
+configs:
+  - component: http:listener-config
+    parameters:
+      name: http-config
+    children:
+      - component: http:listener-connection
+        parameters:
+          host: localhost
+          port: 8081
+
+flows:
+  - name: greeting
+    kind: flow
+    source:
+      component: http:listener
+      parameters:
+        config-ref: http-config
+        path: /hello
+    steps:
+      - component: core:flow-ref
+        parameters:
+          name: private-work
+
+  - name: private-work
+    kind: private
+    steps:
+      - component: core:flow-ref
+        parameters:
+          name: normalize
+    on_error:
+      - strategy: propagate
+        error_type: ANY
+        steps:
+          - component: core:logger
+            parameters:
+              level: ERROR
+              message: "#[error.description]"
+
+  - name: normalize
+    kind: subflow
+    steps:
+      - component: core:logger
+        parameters:
+          message: "A & B"
+      - component: ee:transform
+        children:
+          - component: ee:message
+            children:
+              - component: ee:set-payload
+                parameters:
+                  resource: dw/normalize.dwl
+
+tests:
+  - name: greeting_returns_message
+    flow: private-work
+    expected_expression: "#[MunitTools::equalTo('Hello & welcome!')]"

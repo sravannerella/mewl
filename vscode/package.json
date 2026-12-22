@@ -1,0 +1,33 @@
+{
+  "name": "rusty-mule",
+  "displayName": "Rusty Mule YAML",
+  "publisher": "rusty-mule",
+  "description": "Validate Mule application YAML with the mulec connector registry.",
+  "version": "0.1.0",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Linters"],
+  "activationEvents": ["onLanguage:yaml"],
+  "main": "./extension.js",
+  "extensionKind": ["workspace"],
+  "capabilities": { "untrustedWorkspaces": { "supported": false }, "virtualWorkspaces": false },
+  "contributes": {
+    "configuration": {
+      "title": "Rusty Mule YAML",
+      "properties": {
+        "rustyMule.executable": {
+          "type": "string",
+          "default": "mulec",
+          "scope": "resource",
+          "description": "Path to the mulec executable, or its name on PATH."
+        },
+        "rustyMule.registry": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Connector registry path. Relative paths resolve from the workspace folder. Leave empty to use registry.yml next to application.yml."
+        }
+      }
+    }
+  },
+  "dependencies": { "yaml": "^2.8.2" }
+}
