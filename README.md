@@ -2,11 +2,20 @@
 
 Mewl generates Mule XML from YAML. The CLI and VS Code extension use the bundled Mule Core model and connector models stored in a local SQLite database.
 
-## Install
+## Prerequisites
 
-A prebuilt `mewl` binary runs without Rust. To build and install from source, install Rust and run `cargo install --path .`. Put the binary on PATH so VS Code can find it.
+- Maven and JDK 17 or newer to resolve connector dependencies and load models.
+- Rust and Cargo if installing from source.
 
-`mewl install` and `mewl prepare` need Maven and a JDK (17 or newer) to load connector metadata. Validation, completion, and XML generation use the local cache.
+## Installation
+
+Install from the repository root.
+
+```sh
+cargo install --path .
+```
+
+A prebuilt binary runs without Rust. Put `mewl` on PATH so VS Code can find it.
 
 ## Commands
 
@@ -21,17 +30,25 @@ Run these commands from your Mule project directory. For `plan`, `prepare`, `ins
 | Prepare an existing project | `mewl prepare` | Uses the YAML when available, or prepares the current POM. |
 | Validate YAML | `mewl validate` | Checks the YAML against installed models. Add `--json` for machine-readable diagnostics. |
 | Generate Mule files | `mewl generate` | Creates the Mule project or updates the selected XML in an existing project. |
-| Build | `mvn package` | Builds the Mule application JAR. |
 
 In a new directory, run `mewl .`, `mewl install`, and `mewl generate application.mewl`. The starter serves `GET /health` on port 8081. Set `MEWL_HOME` to choose the connector cache directory.
 
 ## Start several projects
 
-Repeat `--project` for each app. Give each connector a pinned Maven coordinate.
+Repeat `--project` for each app. Use `with` to list connector names or pinned Maven coordinates.
 
 ```sh
 mewl . --output projects \
-  --project 'salesforce-sapi,com.mulesoft.connectors:mule-salesforce-connector:12.1.2' \
+  --project "salesforce-sapi with salesforce,object-store" \
+  --project "composite-sapi with salesforce composite" \
+  --project "db-sapi=backend/db-sapi with database,vm,object-store"
+```
+
+Mewl uses remembered nicknames and the installed model cache to write exact versions. With a fresh cache, use pinned coordinates to create the same projects.
+
+```sh
+mewl . --output projects \
+  --project 'salesforce-sapi,com.mulesoft.connectors:mule-salesforce-connector:12.1.2,org.mule.connectors:mule-objectstore-connector:1.3.4' \
   --project 'composite-sapi,com.mulesoft.connectors:mule-salesforce-composite-connector:3.2.1' \
   --project 'db-sapi=backend/db-sapi,org.mule.connectors:mule-db-connector:1.16.9,org.mule.connectors:mule-vm-connector:2.0.5,org.mule.connectors:mule-objectstore-connector:1.3.4'
 
@@ -42,6 +59,12 @@ mewl generate --output projects \
 ```
 
 Init creates an editable `application.mewl` with a starter flow in each directory. Generate uses those files and writes a separate POM and Mule XML for each project. The default directory is the project name under `--output`. Use `name=path` to choose another directory. Named single-project init also accepts `--projectName` as an alias for `--name`.
+
+Unknown names stay in `dependencies` and are underlined in VS Code. Use **Resolve connector reference** to enter the Maven coordinate. VS Code then asks whether to remember the nickname. From a terminal, replace the entry in `application.mewl` and optionally save the nickname.
+
+```sh
+mewl remember "my-salesforce" com.mulesoft.connectors:mule-salesforce-connector:12.1.2
+```
 
 ## YAML layout
 

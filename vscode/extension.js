@@ -82,7 +82,7 @@ function activate(context) {
   const pending = new Map();
   const output = vscode.window.createOutputChannel("Mewl");
   const modelDocuments = new Map();
-  const connectorFixes = new Map();
+  const diagnosticFixes = new Map();
 
   function cancel(uri) {
     const job = pending.get(uri.toString());
@@ -95,7 +95,7 @@ function activate(context) {
 
   function schedule(document) {
     cancel(document.uri);
-    connectorFixes.delete(document.uri.toString());
+    diagnosticFixes.delete(document.uri.toString());
     if (!isApplication(document)) {
       diagnostics.delete(document.uri);
       return;
@@ -134,9 +134,12 @@ function activate(context) {
           if (item.code === "connector-namespace-required" && typeof item.replacement === "string") {
             fixes.push({ range: diagnostic.range, replacement: item.replacement });
           }
+          if (item.code === "connector-reference-unresolved" && typeof item.dependency_reference === "string") {
+            fixes.push({ range: diagnostic.range, nickname: item.dependency_reference });
+          }
           return diagnostic;
         });
-        connectorFixes.set(key, { version: document.version, fixes });
+        diagnosticFixes.set(key, { version: document.version, fixes });
         diagnostics.set(document.uri, items);
       });
     }, 250);
@@ -208,11 +211,57 @@ function activate(context) {
     }
   }
 
+  async function resolveReference(uri, version, offset) {
+    const document = vscode.workspace.textDocuments.find(open => open.uri.toString() === uri);
+    const stored = diagnosticFixes.get(uri);
+    if (!document || document.version !== version || stored?.version !== version) {
+      return;
+    }
+    const fix = stored.fixes.find(item => item.nickname && document.offsetAt(item.range.start) === offset);
+    if (!fix) {
+      return;
+    }
+    const value = await vscode.window.showInputBox({
+      title: `Resolve connector reference ${fix.nickname}`,
+      prompt: "Enter the connector's pinned Maven coordinate",
+      placeHolder: "group:artifact:version",
+      validateInput(input) {
+        const coordinate = input.trim();
+        return /^[A-Za-z0-9._-]+:[A-Za-z0-9._-]+:[A-Za-z0-9._-]+$/.test(coordinate) &&
+          !/:(LATEST|RELEASE)$/i.test(coordinate) ? undefined : "Enter group:artifact:version with an exact version.";
+      },
+    });
+    if (!value || document.isClosed || document.version !== version) {
+      return;
+    }
+    const coordinate = value.trim();
+    const edit = new vscode.WorkspaceEdit();
+    edit.replace(document.uri, fix.range, coordinate);
+    if (!await vscode.workspace.applyEdit(edit)) {
+      vscode.window.showWarningMessage("Mewl couldn’t replace the connector reference.");
+      return;
+    }
+    const answer = await vscode.window.showInformationMessage(
+      `Remember "${fix.nickname}" as a nickname for ${coordinate}?`, "Remember", "Skip",
+    );
+    if (answer === "Remember") {
+      cli(document, ["remember", "--", fix.nickname, coordinate], undefined, (error, stdout, stderr) => {
+        if (error) {
+          output.appendLine(stderr.trim() || error.message);
+          vscode.window.showErrorMessage("Mewl couldn’t remember the nickname. See the Mewl output channel.");
+        } else if (stdout.trim()) {
+          output.appendLine(stdout.trim());
+        }
+      });
+    }
+  }
+
   const watcher = vscode.workspace.createFileSystemWatcher("**/{pom.xml,mewl-models.json,rusty-models.json}");
   context.subscriptions.push(diagnostics, output, watcher,
     vscode.commands.registerCommand("mewl.refresh", refresh),
     vscode.commands.registerCommand("mewl.install", install),
     vscode.commands.registerCommand("mewl.openModel", openModel),
+    vscode.commands.registerCommand("mewl.resolveReference", resolveReference),
     vscode.workspace.registerTextDocumentContentProvider("mewl-model", {
       provideTextDocumentContent: uri => modelDocuments.get(uri.toString()),
     }),
@@ -228,7 +277,7 @@ function activate(context) {
           action.isPreferred = true;
           actions.push(action);
         }
-        const stored = connectorFixes.get(document.uri.toString());
+        const stored = diagnosticFixes.get(document.uri.toString());
         if (stored?.version === document.version) {
           for (const diagnostic of reported.filter(item => item.code === "connector-namespace-required")) {
             const fix = stored.fixes.find(item => item.range.isEqual(diagnostic.range));
@@ -240,6 +289,20 @@ function activate(context) {
               action.isPreferred = true;
               actions.push(action);
             }
+          }
+        }
+        for (const diagnostic of reported.filter(item => item.code === "connector-reference-unresolved")) {
+          const fix = stored?.version === document.version &&
+            stored.fixes.find(item => item.nickname && item.range.isEqual(diagnostic.range));
+          if (fix) {
+            const action = new vscode.CodeAction(`Resolve connector reference "${fix.nickname}"`, vscode.CodeActionKind.QuickFix);
+            action.command = {
+              title: action.title, command: "mewl.resolveReference",
+              arguments: [document.uri.toString(), document.version, document.offsetAt(fix.range.start)],
+            };
+            action.diagnostics = [diagnostic];
+            action.isPreferred = true;
+            actions.push(action);
           }
         }
         return actions;
@@ -277,7 +340,7 @@ function activate(context) {
     vscode.workspace.onDidChangeTextDocument(event => schedule(event.document)),
     vscode.workspace.onDidCloseTextDocument(document => {
       cancel(document.uri);
-      connectorFixes.delete(document.uri.toString());
+      diagnosticFixes.delete(document.uri.toString());
       diagnostics.delete(document.uri);
       modelDocuments.delete(document.uri.toString());
     }),

@@ -31,6 +31,8 @@ struct Diagnostic {
     column: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     replacement: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dependency_reference: Option<String>,
 }
 
 impl Diagnostic {
@@ -42,6 +44,7 @@ impl Diagnostic {
             line: None,
             column: None,
             replacement: None,
+            dependency_reference: None,
         }
     }
 
@@ -590,7 +593,8 @@ impl ComponentNames<'_> {
 
 fn resolve_names(app: &mut App, registry: &Registry) -> Vec<Diagnostic> {
     use Segment::{Index, Key};
-    let names = ComponentNames { registry, alias_modules: registry.alias_modules(&app.dependencies) };
+    let dependencies = app.pinned_dependencies();
+    let names = ComponentNames { registry, alias_modules: registry.alias_modules(&dependencies) };
     let (configs, grouped) = match &mut app.configs {
         super::Configs::Grouped(file) => (&mut file.components, true),
         super::Configs::Legacy(nodes) => (nodes, false),
@@ -661,14 +665,24 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
             }
         };
         let mut diagnostics = Vec::new();
+        for (index, dependency) in app.dependencies.iter().enumerate() {
+            if let super::DependencyReference::Nickname(name) = dependency {
+                let mut diagnostic = Diagnostic::new(
+                    "connector-reference-unresolved",
+                    format!("Couldn't find the connector reference `{name}`. Supply a pinned group:artifact:version."),
+                ).at(Segment::Index(index)).at(Segment::Key("dependencies"));
+                diagnostic.dependency_reference = Some(name.clone());
+                diagnostics.push(diagnostic);
+            }
+        }
         for index in models::missing_dependencies(&app)? {
-            let dependency = &app.dependencies[index];
+            let Some(dependency) = app.dependencies[index].pinned() else { continue };
             diagnostics.push(Diagnostic::new("dependency-unresolved", format!(
                 "Couldn't find dependency {}:{}:{} in the local cache. Run Mewl: Install Dependencies.",
                 dependency.group, dependency.artifact, dependency.version,
             )).at(Segment::Index(index)).at(Segment::Key("dependencies")));
         }
-        let registry = match models::registry_for_dependencies(project, &app.dependencies) {
+        let registry = match models::registry_for_dependencies(project, &app.pinned_dependencies()) {
             Ok(registry) => registry,
             Err(error) => {
                 diagnostics.push(Diagnostic::new("model", format!("{error:#}")));

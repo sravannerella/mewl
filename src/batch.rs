@@ -1,4 +1,4 @@
-use super::{first_document, project, App, DeclaredDependency, DependencyInput, Map};
+use super::{first_document, models, project, App, DependencyInput, DependencyReference, Map};
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     collections::BTreeSet,
@@ -10,7 +10,7 @@ use std::{
 struct Project {
     name: String,
     directory: PathBuf,
-    dependencies: Vec<DeclaredDependency>,
+    dependencies: Vec<DependencyReference>,
 }
 
 fn destination(path: &Path) -> Result<PathBuf> {
@@ -42,8 +42,13 @@ fn parse_projects(arguments: &[String], root: &Path, initializing: bool) -> Resu
     let mut projects: Vec<Project> = Vec::new();
     let mut names = BTreeSet::new();
     for argument in arguments {
-        let mut pieces = argument.split(',');
-        let address = pieces.next().unwrap_or_default();
+        let (address, references) = argument
+            .split_once(" with ")
+            .or_else(|| argument.split_once(','))
+            .map_or((argument.as_str(), None), |(address, references)| {
+                (address, Some(references))
+            });
+        let address = address.trim();
         let (name, path) = match address.split_once('=') {
             Some((name, path)) => {
                 ensure!(!path.trim().is_empty(), "Missing project path for {name}");
@@ -66,22 +71,38 @@ fn parse_projects(arguments: &[String], root: &Path, initializing: bool) -> Resu
         }
         let mut dependencies = Vec::new();
         let mut artifacts = BTreeSet::new();
-        for coordinate in pieces {
+        for reference in references.into_iter().flat_map(|value| value.split(',')) {
             ensure!(
                 initializing,
                 "Set dependencies for {name} during init or in its .mewl file"
             );
-            let dependency =
-                DeclaredDependency::try_from(DependencyInput::Coordinate(coordinate.trim().into()))
+            let reference =
+                DependencyReference::try_from(DependencyInput::Coordinate(reference.trim().into()))
                     .map_err(anyhow::Error::msg)
                     .with_context(|| format!("Invalid dependency for {name}"))?;
-            ensure!(
-                artifacts.insert((dependency.group.clone(), dependency.artifact.clone())),
-                "Duplicate dependency {}:{} for {name}",
-                dependency.group,
-                dependency.artifact
-            );
-            dependencies.push(dependency);
+            let reference = match reference {
+                DependencyReference::Nickname(nickname) => {
+                    match models::cached_connector(&nickname)? {
+                        Some(dependency) => DependencyReference::Pinned(dependency),
+                        None => {
+                            eprintln!(
+                                "Couldn't find the connector reference `{nickname}` for {name}."
+                            );
+                            DependencyReference::Nickname(nickname)
+                        }
+                    }
+                }
+                pinned => pinned,
+            };
+            if let Some(dependency) = reference.pinned() {
+                ensure!(
+                    artifacts.insert((dependency.group.clone(), dependency.artifact.clone())),
+                    "Duplicate dependency {}:{} for {name}",
+                    dependency.group,
+                    dependency.artifact
+                );
+            }
+            dependencies.push(reference);
         }
         projects.push(Project {
             name,

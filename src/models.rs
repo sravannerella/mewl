@@ -82,6 +82,10 @@ fn database(home: &Path) -> Result<Connection> {
             format INTEGER, group_id TEXT, artifact TEXT, version TEXT, sha TEXT,
             PRIMARY KEY (format, group_id, artifact, version, sha)
         );
+        CREATE TABLE IF NOT EXISTS connector_nicknames (
+            nickname TEXT PRIMARY KEY,
+            coordinate TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS resolved_dependencies (
             group_id TEXT, artifact TEXT, version TEXT, classifier TEXT,
             PRIMARY KEY (group_id, artifact, version, classifier)
@@ -387,13 +391,97 @@ pub(super) fn registry_for_dependencies(
     Ok(registry)
 }
 
+fn nickname_slug(name: &str) -> String {
+    name.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+pub(super) fn remember(nickname: &str, coordinate: &str) -> Result<()> {
+    let slug = nickname_slug(nickname);
+    ensure!(!slug.is_empty() && !nickname.contains(':'), "Provide a connector nickname");
+    super::DeclaredDependency::try_from(super::DependencyInput::Coordinate(coordinate.into()))
+        .map_err(anyhow::Error::msg)?;
+    database(&home()?)?.execute(
+        "INSERT INTO connector_nicknames (nickname, coordinate) VALUES (?, ?)
+         ON CONFLICT(nickname) DO UPDATE SET coordinate=excluded.coordinate",
+        params![slug, coordinate],
+    )?;
+    println!("Remembered {slug} as {coordinate}");
+    Ok(())
+}
+
+pub(super) fn cached_connector(name: &str) -> Result<Option<super::DeclaredDependency>> {
+    let db = database(&home()?)?;
+    let slug = nickname_slug(name);
+    let saved: Option<String> = db.query_row(
+        "SELECT coordinate FROM connector_nicknames WHERE nickname=?",
+        [&slug],
+        |row| row.get(0),
+    ).optional()?;
+    if let Some(coordinate) = saved {
+        return super::DeclaredDependency::try_from(super::DependencyInput::Coordinate(coordinate))
+            .map(Some).map_err(anyhow::Error::msg);
+    }
+    if slug.is_empty() {
+        return Ok(None);
+    }
+    let comparable = |value: &str| nickname_slug(value).replace('-', "");
+    let mut query = db.prepare(
+        "SELECT DISTINCT m.group_id, m.artifact, m.version, m.prefix, EXISTS(
+           SELECT 1 FROM selected_models s WHERE s.format=m.format AND s.group_id=m.group_id
+              AND s.artifact=m.artifact AND s.version=m.version AND s.sha=m.sha
+         ) FROM models m WHERE m.format=?",
+    )?;
+    let matches = query.query_map([MODEL_FORMAT], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, bool>(4)?))
+    })?;
+    let wanted = comparable(&slug);
+    let mut artifact_matches: Map<bool> = Map::new();
+    let mut identity = None;
+    for entry in matches {
+        let (group, artifact, version, prefix, selected) = entry?;
+        let label = artifact.strip_prefix("mule-").unwrap_or(&artifact);
+        let label = label.strip_suffix("-connector").unwrap_or(label);
+        if [artifact.as_str(), label, prefix.as_str()].into_iter().all(|part| comparable(part) != wanted)
+            && !(wanted == "database" && label == "db") {
+            continue;
+        }
+        if identity.as_ref().is_some_and(|(cached_group, cached_artifact)| {
+            cached_group != &group || cached_artifact != &artifact
+        }) {
+            return Ok(None);
+        }
+        identity = Some((group.clone(), artifact.clone()));
+        let coordinate = format!("{group}:{artifact}:{version}");
+        artifact_matches.entry(coordinate).and_modify(|value| *value |= selected).or_insert(selected);
+    }
+    let mut candidates = artifact_matches.iter().filter(|(_, selected)| **selected);
+    let first = candidates.next().map(|(coordinate, _)| coordinate);
+    let coordinate = if artifact_matches.len() == 1 {
+        artifact_matches.keys().next()
+    } else if candidates.next().is_none() {
+        first
+    } else {
+        None
+    };
+    coordinate.map(|coordinate| {
+        super::DeclaredDependency::try_from(super::DependencyInput::Coordinate(coordinate.clone()))
+            .map_err(anyhow::Error::msg)
+    }).transpose()
+}
+
 pub(super) fn missing_dependencies(app: &super::App) -> Result<Vec<usize>> {
     if app.dependencies.is_empty() {
         return Ok(Vec::new());
     }
     let db = database(&home()?)?;
     let mut missing = Vec::new();
-    for (index, dependency) in app.dependencies.iter().enumerate() {
+    for (index, reference) in app.dependencies.iter().enumerate() {
+        let Some(dependency) = reference.pinned() else { continue };
         if dependency.packaging.as_deref().is_some_and(|packaging| packaging != "jar") {
             continue;
         }

@@ -47,6 +47,7 @@ pub(super) fn application(
                 packaging: None,
                 scope: None,
             })
+            .map(super::DependencyReference::Pinned)
             .collect(),
         project_files: Map::new(),
         project_files_dir: None,

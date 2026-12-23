@@ -36,7 +36,7 @@ enum Command {
     Init {
         #[arg(long, alias = "projectName", conflicts_with = "projects")]
         name: Option<String>,
-        /// Repeat for each project. Format: NAME[=PATH][,GROUP:ARTIFACT:VERSION...]
+        /// Repeat for each project. Format: "NAME[=PATH] with CONNECTOR[,CONNECTOR...]"
         #[arg(long = "project", value_name = "PROJECT")]
         projects: Vec<String>,
         #[arg(long, default_value = ".")]
@@ -64,6 +64,8 @@ enum Command {
         #[arg(long)]
         stdin: bool,
     },
+    /// Save a connector nickname for an exact Maven coordinate.
+    Remember { nickname: String, coordinate: String },
     /// Print the JSON model used by the editor.
     Model {
         #[arg(long)]
@@ -357,6 +359,38 @@ enum DependencyInput {
     },
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(try_from = "DependencyInput", untagged)]
+enum DependencyReference {
+    Pinned(DeclaredDependency),
+    Nickname(String),
+}
+
+impl TryFrom<DependencyInput> for DependencyReference {
+    type Error = String;
+
+    fn try_from(input: DependencyInput) -> std::result::Result<Self, Self::Error> {
+        if let DependencyInput::Coordinate(name) = &input {
+            if !name.contains(':') {
+                if name.trim().is_empty() {
+                    return Err("Expected a connector name or Maven coordinate".into());
+                }
+                return Ok(Self::Nickname(name.clone()));
+            }
+        }
+        DeclaredDependency::try_from(input).map(Self::Pinned)
+    }
+}
+
+impl DependencyReference {
+    fn pinned(&self) -> Option<&DeclaredDependency> {
+        match self {
+            Self::Pinned(dependency) => Some(dependency),
+            Self::Nickname(_) => None,
+        }
+    }
+}
+
 fn pinned_coordinate_part(value: &str) -> bool {
     !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
@@ -486,7 +520,7 @@ struct App {
     group: String,
     version: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    dependencies: Vec<DeclaredDependency>,
+    dependencies: Vec<DependencyReference>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     project_files: Map<portable::File>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -667,6 +701,19 @@ impl Node {
 }
 
 impl App {
+    fn pinned_dependencies(&self) -> Vec<DeclaredDependency> {
+        self.dependencies.iter().filter_map(DependencyReference::pinned).cloned().collect()
+    }
+
+    fn require_pinned_dependencies(&self) -> Result<()> {
+        let unresolved: Vec<_> = self.dependencies.iter().filter_map(|dependency| match dependency {
+            DependencyReference::Nickname(name) => Some(name.as_str()),
+            _ => None,
+        }).collect();
+        ensure!(unresolved.is_empty(), "Couldn't find connector references: {}. Replace each name with group:artifact:version.", unresolved.join(", "));
+        Ok(())
+    }
+
     fn assets(&self, base: &Path) -> Result<Map<Vec<u8>>> {
         portable::load(base, self.project_files_dir.as_deref(), &self.project_files)
     }
@@ -841,14 +888,12 @@ fn starter_pom(app: &App, registry: &Registry, files: &Map<Vec<u8>>) -> Result<S
             scope: None,
         })
     });
-    let inferred;
     let dependencies = if app.dependencies.is_empty() {
-        inferred = selected.collect::<Vec<_>>();
-        inferred.as_slice()
+        selected.collect::<Vec<_>>()
     } else {
-        app.dependencies.as_slice()
+        app.pinned_dependencies()
     };
-    render_pom(app, dependencies, project::STARTER_RUNTIME, "4.10.4")
+    render_pom(app, &dependencies, project::STARTER_RUNTIME, "4.10.4")
 }
 
 fn render_pom(
@@ -1111,6 +1156,7 @@ fn input_base(input: &Path) -> &Path {
 }
 
 fn declared_pom(app: &App, assets: &Map<Vec<u8>>) -> Result<Option<Vec<u8>>> {
+    app.require_pinned_dependencies()?;
     if let Some(pom) = assets.get("pom.xml") {
         project::validate_pom(pom)?;
         Ok(Some(pom.clone()))
@@ -1118,7 +1164,7 @@ fn declared_pom(app: &App, assets: &Map<Vec<u8>>) -> Result<Option<Vec<u8>>> {
         Ok(None)
     } else {
         Ok(Some(
-            render_pom(app, &app.dependencies, project::STARTER_RUNTIME, "4.10.4")?.into_bytes(),
+            render_pom(app, &app.pinned_dependencies(), project::STARTER_RUNTIME, "4.10.4")?.into_bytes(),
         ))
     }
 }
@@ -1148,7 +1194,8 @@ fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> 
             output,
         );
     }
-    let mut app = serde_yaml::from_value(yaml).context("Invalid Mule application YAML")?;
+    let mut app: App = serde_yaml::from_value(yaml).context("Invalid Mule application YAML")?;
+    app.require_pinned_dependencies()?;
     match project {
         Some(project) if project::has_mule_xml(&project)? => {
             let registry = models::registry(source)?;
@@ -1194,6 +1241,7 @@ fn install(input: &Path, stdin: bool) -> Result<()> {
     } else {
         load(input)?
     };
+    app.require_pinned_dependencies()?;
     let assets = app.assets(input_base(input))?;
     let has_exported_pom = assets.contains_key("pom.xml");
     let project = input_project(input);
@@ -1204,7 +1252,7 @@ fn install(input: &Path, stdin: bool) -> Result<()> {
     }
     if project.is_some() || has_exported_pom {
         let dependencies = models::missing_dependencies(&app)?.into_iter()
-            .map(|index| app.dependencies[index].clone())
+            .filter_map(|index| app.dependencies[index].pinned().cloned())
             .collect::<Vec<_>>();
         if !dependencies.is_empty() {
             let pom = render_pom(&app, &dependencies, project::STARTER_RUNTIME, "4.10.4")?;
@@ -1249,20 +1297,21 @@ fn main() -> Result<()> {
         Command::Prepare { input } => prepare_input(input),
         Command::Fetch { connector, version } => models::fetch(&connector, &version),
         Command::Install { input, stdin } => install(&document_input(input, stdin)?, stdin),
+        Command::Remember { nickname, coordinate } => models::remember(&nickname, &coordinate),
         Command::Model { project, stdin } => {
             #[derive(Deserialize)]
             struct EditorModel {
                 #[serde(default)]
-                dependencies: Vec<DeclaredDependency>,
+                dependencies: Vec<DependencyReference>,
             }
             let editor = if stdin {
                 serde_yaml::from_reader::<_, EditorModel>(std::io::stdin().lock()).ok()
             } else {
                 None
             };
-            let dependencies = editor.as_ref().map_or(&[][..], |editor| editor.dependencies.as_slice());
-            let registry = if editor.is_some() {
-                models::registry_for_dependencies(project.as_deref(), dependencies)?
+            let registry = if let Some(editor) = editor {
+                let dependencies: Vec<_> = editor.dependencies.iter().filter_map(DependencyReference::pinned).cloned().collect();
+                models::registry_for_dependencies(project.as_deref(), &dependencies)?
             } else {
                 models::registry(project.as_deref())?
             };

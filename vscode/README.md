@@ -14,6 +14,8 @@ Install the Mewl CLI and put `mewl` on PATH, or set `mewl.executable` to its ful
 
 Click the refresh icon in the Mewl editor toolbar or run **Mewl: Install Dependencies** from the Command Palette. Mewl installs dependencies from the open YAML and reruns diagnostics. Unresolved dependencies offer an **Install Mewl dependencies** Quick Fix. Maven errors appear in the Mewl output channel. Hover over a component or attribute and select **View model docs** to open the cached model.
 
+For an unknown connector nickname in `dependencies`, choose **Resolve connector reference** and enter its pinned Maven coordinate. The extension asks whether to remember the nickname for future projects.
+
 Under `children`, accept a component with **Enter** to insert a template. Required fields are editable placeholders. Optional fields, Mule defaults, and available children appear as comments.
 
 For inline TLS, add `tls:context` under the HTTP connection's `children`. Press **Ctrl+Space** within its `parameters` to see supported settings, or within its `children` to add stores. The HTTP parameter `tlsContext` takes a named TLS context reference.
