@@ -1,0 +1,126 @@
+# Mewl authoring syntax
+
+Read this guide locally with `mewl syntax`. Run `mewl syntax <topic>` to show one section. Use `mewl install order-api.mewl` to load pinned connector models, then use `mewl model --file order-api.mewl` with `--module`, `--search`, `--role`, or `--component` to look them up. The model describes Mule components and their parameters. The examples here show how to write them in Mewl YAML.
+
+## layout
+
+A Mewl file defines the project coordinates, dependencies, configurations, and flow files. This is a complete example.
+
+```yaml
+name: order-api
+group: com.example
+version: "1.0.0"
+dependencies:
+  - org.mule.connectors:mule-http-connector:1.10.3
+configs:
+  fileName: global.xml
+  components:
+    - http:listener-config:
+        name: health-http
+        connection: { host: localhost, port: 8081 }
+files:
+  - fileName: order-api.xml
+    flows:
+      - name: health
+        source:
+          http:listener: { config-ref: health-http, path: /health }
+        steps:
+          - flow-ref: { name: health-implementation }
+  - fileName: implementation/get-health.xml
+    flows:
+      - name: health-implementation
+        kind: subflow
+        steps:
+          - set-payload: { value: '#[{status: "ok"}]', mimeType: application/json }
+```
+
+Paths in `fileName` are relative to `src/main/mule`. A flow may omit `source`. A subflow has `steps` and may be called with `flow-ref`. It has no source or local `on_error`.
+
+## components
+
+Start a component with its component name and put its parameters in the value mapping. Use `{}` when there are no parameters. Use bare names for Mule Core and qualified names for connectors. Put `children`, `description`, `documentation`, or `text` alongside the component key when applicable.
+
+```yaml
+- http:listener-config: { name: secure-http }
+  children:
+    - http:listener-connection: { host: localhost, port: 8443, protocol: HTTPS }
+      children:
+        - tls:context: {}
+          children:
+            - tls:key-store: { path: types/server.p12, password: "${tls.password}" }
+```
+
+A configuration goes under `configs.components`, an event source goes under `source`, and processors go in `steps`. Check a connector’s cached model for parameters, allowed values, compatible configuration types for `config-ref`, and nested children.
+
+```sh
+mewl model --file salesforce-sapi.mewl --module salesforce --search timestamp
+mewl model --file salesforce-sapi.mewl --module salesforce --role config
+mewl model --file salesforce-sapi.mewl --component salesforce:get-server-timestamp
+```
+
+## on_error
+
+On a flow, place `on_error` beside `steps`. In a Try, place it inside the `try` mapping beside that Try's `steps`. Each list item uses `strategy` (`continue` or `propagate`), `error_type` (such as `ANY`), and a nonempty `steps` list. Use a specific error type before an `ANY` fallback.
+
+```yaml
+files:
+  - fileName: order-api.xml
+    flows:
+      - name: order-api
+        steps:
+          - try:
+              steps:
+                - logger: { message: Processing request }
+              on_error:
+                - strategy: continue
+                  error_type: ANY
+                  steps:
+                    - set-variable: { variableName: httpStatus, value: '#[500]' }
+        on_error:
+          - strategy: propagate
+            error_type: ANY
+            steps:
+              - logger: { level: ERROR, message: "Unhandled flow error" }
+```
+
+`on-error-continue` and `on-error-propagate` are the generated Mule XML element names. In Mewl shorthand, use `on_error` with the corresponding `strategy` and spell the type field `error_type`.
+
+## routers
+
+Use `when` and `otherwise` inside Choice. Scatter-Gather and First Successful take `routes`, a list whose items are each a list of processors. Scatter-Gather requires at least two routes.
+
+```yaml
+- choice:
+    when:
+      - expression: "#[payload != null]"
+        steps:
+          - logger: { message: Has payload }
+    otherwise:
+      - logger: { message: Empty payload }
+- scatter-gather:
+    routes:
+      - - logger: { message: First route }
+      - - logger: { message: Second route }
+```
+
+## scheduler
+
+A Scheduler source takes one scheduling strategy. Use a `fixed-frequency` mapping or a `cron` mapping.
+
+```yaml
+source:
+  scheduler:
+    fixed-frequency: { frequency: 5, timeUnit: MINUTES }
+```
+
+## transform
+
+Transform fields accept a DataWeave path relative to `resources/`, scalar literals, expressions written as `"#[...]"`, or a complete script in a `{ text: ... }` mapping. Use `{ resource: ... }` for a file without a `.dwl` extension.
+
+```yaml
+- transform:
+    payload: dw/response.dwl
+    variables:
+      httpStatus: 500
+      customerId: "#[payload.customerId]"
+```

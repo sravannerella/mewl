@@ -17,6 +17,7 @@ mod models;
 mod portable;
 mod properties;
 mod project;
+mod reference;
 mod uninstall;
 
 type Map<T> = BTreeMap<String, T>;
@@ -29,7 +30,7 @@ const XSD: &str = "http://www.w3.org/2001/XMLSchema";
 #[command(
     version,
     about = "Generate Mule XML from YAML",
-    after_help = "Typical workflow: mewl . → mewl install → mewl validate --json → mewl generate\nUse 'mewl help <command>' for the options of a specific command.\nCLI reference: https://github.com/sravannerella/mule-rusty/blob/main/docs/cli.md"
+    after_help = "Typical workflow: mewl . → mewl install → mewl validate --json → mewl generate\nUse 'mewl help <command>' for usage examples and 'mewl syntax' for the local authoring guide.\nCLI reference: https://github.com/sravannerella/mule-rusty/blob/main/docs/cli.md"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -39,6 +40,7 @@ struct Cli {
 enum Command {
     /// Start with YAML in a new directory or export an existing Mule project.
     #[command(name = ".")]
+    #[command(after_help = "Example: mewl . --name order-api --with-config")]
     Init {
         #[arg(long, alias = "projectName", conflicts_with = "projects")]
         name: Option<String>,
@@ -58,55 +60,65 @@ enum Command {
         output: PathBuf,
     },
     /// Remove this binary or an explicitly selected older prebuilt binary.
+    #[command(after_help = "Example: mewl uninstall /path/to/old/mewl")]
     Uninstall { binary: Option<PathBuf> },
     /// Create a starter Maven POM for a new project.
+    #[command(after_help = "Example: mewl plan order-api.mewl --output staging")]
     Plan {
         input: Option<PathBuf>,
         #[arg(long, default_value = ".")]
         output: PathBuf,
     },
     /// Cache connector models from a YAML file or an existing Maven project.
+    #[command(after_help = "Example: mewl prepare .")]
     Prepare {
         input: Option<PathBuf>,
     },
     /// Download and cache a specific connector version.
     #[command(hide = true)]
+    #[command(after_help = "Example: mewl fetch http 1.10.3")]
     Fetch { connector: String, version: String },
     /// Install the dependencies declared by a Mule YAML application.
     #[command(alias = "fetch-all")]
+    #[command(after_help = "Example: mewl install order-api.mewl")]
     Install {
         input: Option<PathBuf>,
         #[arg(long)]
         stdin: bool,
     },
     /// Add comma-separated connector references to an existing Mewl file.
+    #[command(after_help = "Example: mewl add-deps http:1.10.3,vm order-api.mewl")]
     AddDeps { dependencies: String, input: Option<PathBuf> },
     /// Add missing property references to common.yaml.
+    #[command(after_help = "Example: mewl sync-properties order-api.mewl")]
     SyncProperties { input: Option<PathBuf> },
     /// Save or update a connector nickname for an exact Maven coordinate.
+    #[command(after_help = "Example: mewl remember my-http org.mule.connectors:mule-http-connector:1.10.3")]
     Remember { nickname: String, coordinate: String },
     /// List saved connector nicknames and their Maven coordinates.
+    #[command(after_help = "Example: mewl nicknames --json")]
     Nicknames {
         #[arg(long)]
         json: bool,
     },
     /// Remove a saved connector nickname.
+    #[command(after_help = "Example: mewl forget my-http")]
     Forget { nickname: String },
-    /// Print the JSON model used by the editor.
-    Model {
-        #[arg(long)]
-        project: Option<PathBuf>,
-        /// Use cached versions declared in application YAML read from stdin.
-        #[arg(long)]
-        stdin: bool,
-    },
+    /// List or inspect components from locally cached connector models.
+    #[command(after_help = "Examples:\n  mewl model --file salesforce-sapi.mewl --module salesforce --search timestamp\n  mewl model --file salesforce-sapi.mewl --component salesforce:get-server-timestamp")]
+    Model(reference::ModelArgs),
+    /// Read the bundled Mewl syntax guide or a specific topic.
+    #[command(after_help = "Examples:\n  mewl syntax\n  mewl syntax on_error")]
+    Syntax { topic: Option<String> },
     /// Convert existing Mule XML to editable structural YAML.
+    #[command(after_help = "Example: mewl reverse . --output snapshots/backup.mewl")]
     Reverse {
         project: PathBuf,
         #[arg(long)]
         output: PathBuf,
     },
     /// Restore structural YAML to a new project.
+    #[command(after_help = "Example: mewl restore . snapshots/backup.mewl --output restored")]
     Restore {
         project: PathBuf,
         input: PathBuf,
@@ -114,12 +126,14 @@ enum Command {
         output: PathBuf,
     },
     /// Inspect a local connector JAR.
+    #[command(after_help = "Example: mewl inspect connector.jar --cache .mewl/cache")]
     Inspect {
         jar: PathBuf,
         #[arg(long, default_value = ".mewl/cache")]
         cache: PathBuf,
     },
     /// Validate YAML against the cached connector models.
+    #[command(after_help = "Example: mewl validate order-api.mewl --json")]
     Validate {
         input: Option<PathBuf>,
         #[arg(long)]
@@ -131,12 +145,14 @@ enum Command {
     },
     /// Compatibility command for generating into an existing project.
     #[command(hide = true)]
+    #[command(after_help = "Example: mewl emit order-api.mewl --project .")]
     Emit {
         input: PathBuf,
         #[arg(long, default_value = ".")]
         project: PathBuf,
     },
     /// Generate Mule project files in the current directory.
+    #[command(after_help = "Example: mewl generate order-api.mewl")]
     Generate {
         input: Option<PathBuf>,
         /// Repeat for each initialized project. Format: NAME[=PATH]
@@ -166,7 +182,7 @@ struct Module {
     artifact_sha256: Option<String>,
     components: Map<Rule>,
 }
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 enum Role {
     Config,
@@ -356,7 +372,7 @@ struct Flow {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Handler {
-    strategy: String,
+    strategy: HandlerStrategy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     description: Option<String>,
     #[serde(default, skip_serializing_if = "Documentation::is_empty")]
@@ -364,6 +380,30 @@ struct Handler {
     error_type: String,
     steps: Vec<Node>,
 }
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum HandlerStrategy {
+    Continue,
+    Propagate,
+}
+
+impl HandlerStrategy {
+    fn xml_tag(&self) -> &'static str {
+        match self {
+            Self::Continue => "on-error-continue",
+            Self::Propagate => "on-error-propagate",
+        }
+    }
+
+    fn from_xml_tag(tag: &str) -> Option<Self> {
+        match tag {
+            "on-error-continue" => Some(Self::Continue),
+            "on-error-propagate" => Some(Self::Propagate),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct FlowFile {
@@ -894,11 +934,7 @@ fn render_application(a: &App, r: &Registry, mut files: Map<Vec<u8>>) -> Result<
             if !f.on_error.is_empty() {
                 body.push_str("<error-handler>\n");
                 for h in &f.on_error {
-                    let tag = match h.strategy.as_str() {
-                        "continue" => "on-error-continue",
-                        "propagate" => "on-error-propagate",
-                        _ => bail!("Unknown error strategy"),
-                    };
+                    let tag = h.strategy.xml_tag();
                     ensure!(!h.steps.is_empty(), "Empty error handler");
                     let description =
                         documentation_attrs(h.description.as_deref(), &h.documentation, &mut used)?;
@@ -1409,32 +1445,8 @@ fn main() -> Result<()> {
         Command::Remember { nickname, coordinate } => models::remember(&nickname, &coordinate),
         Command::Nicknames { json } => models::nicknames(json),
         Command::Forget { nickname } => models::forget(&nickname),
-        Command::Model { project, stdin } => {
-            #[derive(Deserialize)]
-            struct EditorModel {
-                #[serde(default)]
-                dependencies: Vec<DependencyReference>,
-            }
-            let editor = if stdin {
-                serde_yaml::from_reader::<_, EditorModel>(std::io::stdin().lock()).ok()
-            } else {
-                None
-            };
-            let registry = if let Some(editor) = editor {
-                let mut dependencies = Vec::new();
-                for reference in editor.dependencies {
-                    match reference {
-                        DependencyReference::Pinned(dependency) => dependencies.push(dependency),
-                        DependencyReference::Nickname(name) => dependencies.extend(models::resolve_reference(&name)?),
-                    }
-                }
-                models::registry_for_dependencies(project.as_deref(), &dependencies)?
-            } else {
-                models::registry(project.as_deref())?
-            };
-            println!("{}", serde_json::to_string(&registry)?);
-            Ok(())
-        }
+        Command::Model(args) => reference::model(args),
+        Command::Syntax { topic } => reference::syntax(topic.as_deref()),
         Command::Validate {
             input,
             project,

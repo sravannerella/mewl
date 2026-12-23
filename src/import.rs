@@ -197,13 +197,11 @@ fn flow(xml: Xml<'_, '_>, registry: &Registry) -> Result<Flow> {
     for child in xml.children().filter(Xml::is_element) {
         if child.has_tag_name((CORE, "error-handler")) {
             for handler in child.children().filter(Xml::is_element) {
-                let strategy = match handler.tag_name().name() {
-                    "on-error-continue" => "continue",
-                    "on-error-propagate" => "propagate",
-                    name => bail!("Unsupported error handler {name}"),
-                };
+                let tag = handler.tag_name().name();
+                let strategy = super::HandlerStrategy::from_xml_tag(tag)
+                    .with_context(|| format!("Unsupported error handler {tag}"))?;
                 on_error.push(Handler {
-                    strategy: strategy.into(),
+                    strategy,
                     description: description(handler),
                     documentation: documentation(handler),
                     error_type: handler

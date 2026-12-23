@@ -608,6 +608,9 @@ function modelHover(document, field, model) {
   }]));
   contents.isTrusted = { enabledCommands: ["mewl.openModel"] };
   contents.appendMarkdown(`[View model docs](command:mewl.openModel?${args})\n\n`);
+  if (field.component === "core:try") {
+    contents.appendMarkdown("Use `on_error` inside `try` with `strategy`, `error_type`, and `steps`. See `mewl syntax on_error`.\n\n");
+  }
   if (field.parameter !== undefined) {
     const required = rule.required.includes(field.parameter);
     if (!required && !rule.optional.includes(field.parameter)) {
@@ -1168,9 +1171,16 @@ function editorDiagnostic(document, yaml, item) {
   } else if (yaml && Array.isArray(item.path) && item.path.length) {
     const traversed = [];
     let closest = yaml.contents;
-    for (const segment of item.path) {
+    for (const [index, segment] of item.path.entries()) {
       const key = segment === "parameters" &&
         !yaml.hasIn([...traversed, segment]) && yaml.hasIn([...traversed, "attrs"]) ? "attrs" : segment;
+      if (item.highlight_key && index === item.path.length - 1 && isMap(closest)) {
+        const pair = closest.items.find(entry => entry.key?.value === key);
+        if (pair?.key?.range) {
+          closest = pair.key;
+          break;
+        }
+      }
       const next = yaml.getIn([...traversed, key], true);
       if (!next?.range) {
         if (isMap(closest) && closest.items.length) {

@@ -33,6 +33,8 @@ struct Diagnostic {
     replacement: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     dependency_reference: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    highlight_key: Option<bool>,
 }
 
 impl Diagnostic {
@@ -45,12 +47,70 @@ impl Diagnostic {
             column: None,
             replacement: None,
             dependency_reference: None,
+            highlight_key: None,
         }
+    }
+
+    fn text(&self, input: &Path) -> String {
+        use std::fmt::Write;
+        if let (Some(line), Some(column)) = (self.line, self.column) {
+            return format!("{}:{line}:{column}: {}", input.display(), self.message);
+        }
+        let mut location = String::new();
+        for segment in &self.path {
+            match segment {
+                Segment::Index(index) => {
+                    let _ = write!(location, "[{index}]");
+                }
+                Segment::Key(key) => {
+                    if !location.is_empty() { location.push('.'); }
+                    location.push_str(key);
+                }
+                Segment::Field(key) => {
+                    if !location.is_empty() { location.push('.'); }
+                    location.push_str(key);
+                }
+            }
+        }
+        if location.is_empty() {
+            return self.message.clone();
+        }
+        format!("{} ({location}): {}", input.display(), self.message)
     }
 
     fn at(mut self, segment: Segment) -> Self {
         self.path.insert(0, segment);
         self
+    }
+}
+
+// Serde usually reports the beginning of a shorthand component when lowering fails.
+fn handler_diagnostics(value: &serde_yaml::Value, scope: &str) -> Vec<Diagnostic> {
+    use Segment::{Field, Index};
+    match value {
+        serde_yaml::Value::Sequence(items) => items.iter().enumerate().flat_map(|(index, item)| {
+            handler_diagnostics(item, scope).into_iter().map(move |diagnostic| diagnostic.at(Index(index)))
+        }).collect(),
+        serde_yaml::Value::Mapping(fields) => fields.iter().filter_map(|(key, value)| {
+            Some((key.as_str()?, value))
+        }).flat_map(|(key, value)| {
+            let diagnostics = if matches!(scope, "flows" | "try" | "core:try" | "on_error" | "steps" | "otherwise" | "routes")
+                && super::authoring::legacy_handler_key(key)
+            {
+                let mut diagnostic = Diagnostic::new("invalid-error-handler-key", super::authoring::handler_key_message(key));
+                diagnostic.highlight_key = Some(true);
+                vec![diagnostic]
+            } else if scope == "on_error" && key == "strategy"
+                && !matches!(value.as_str(), Some("continue" | "propagate"))
+            {
+                vec![Diagnostic::new("invalid-error-strategy",
+                    "The error handler strategy must be `continue` or `propagate`. Run `mewl syntax on_error` for an example.")]
+            } else {
+                handler_diagnostics(value, key)
+            };
+            diagnostics.into_iter().map(move |diagnostic| diagnostic.at(Field(key.into())))
+        }).collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -550,6 +610,11 @@ struct ComponentNames<'a> {
 impl ComponentNames<'_> {
     fn resolve_node(&self, node: &mut Node, role: Role, parent: Option<&Rule>) -> Vec<Diagnostic> {
         use Segment::{Index, Key};
+        if role == Role::Processor && super::authoring::legacy_handler_key(&node.component) {
+            return vec![Diagnostic::new(
+                "invalid-error-handler-key", super::authoring::handler_key_message(&node.component),
+            ).at(Key("component"))];
+        }
         if !node.component.contains(':') {
             let name = &node.component;
             let identifiers: Vec<String> = match parent {
@@ -688,6 +753,12 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
         let mut app: App = match serde_yaml::from_slice(&bytes) {
             Ok(app) => app,
             Err(error) => {
+                if let Ok(value) = serde_yaml::from_slice(&bytes) {
+                    let diagnostics = handler_diagnostics(&value, "");
+                    if !diagnostics.is_empty() {
+                        return Ok((diagnostics, 0));
+                    }
+                }
                 let mut diagnostic = Diagnostic::new("invalid-yaml", error.to_string());
                 if let Some(location) = error.location() {
                     diagnostic.line = Some(location.line());
@@ -728,7 +799,16 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
             }
             _ => None,
         };
-        let names = resolve_names(&mut app, &registry);
+        let mut names = resolve_names(&mut app, &registry);
+        if names.iter().any(|diagnostic| diagnostic.code == "invalid-error-handler-key") {
+            if let Ok(value) = serde_yaml::from_slice(&bytes) {
+                let original_paths = handler_diagnostics(&value, "");
+                if !original_paths.is_empty() {
+                    names.retain(|diagnostic| diagnostic.code != "invalid-error-handler-key");
+                    names.extend(original_paths);
+                }
+            }
+        }
         if names.is_empty() {
             diagnostics.extend(validate(&app, &registry, references.as_ref()));
         } else {
@@ -771,7 +851,7 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
             "{}",
             diagnostics
                 .iter()
-                .map(|d| d.message.as_str())
+                .map(|diagnostic| diagnostic.text(input))
                 .collect::<Vec<_>>()
                 .join("\n")
         );

@@ -4,7 +4,7 @@
 
 Write Mule flows in YAML, validate them against connector models, and generate Mule XML with the CLI. The VS Code extension adds completions, diagnostics, and browsable connector documentation.
 
-[CLI reference](docs/cli.md) · [Sample project](sample/sample.mewl) · [VS Code setup](vscode/README.md) · [Agent guidance](AGENTS.md)
+[CLI reference](docs/cli.md) · [Syntax guide](docs/syntax.md) · [Sample project](sample/sample.mewl) · [VS Code setup](vscode/README.md) · [Agent guidance](AGENTS.md)
 
 ## Quick start
 
@@ -34,7 +34,8 @@ The starter serves `GET /health` on port 8081. Add `--with-config` at initializa
 | Import an existing Mule project | `mewl .` |
 | Add a connector dependency | `mewl add-deps http:1.10.3 order-api.mewl` |
 | Download declared dependencies and cache their models | `mewl install order-api.mewl` |
-| Read the cached models for declared connectors | `mewl model --stdin < order-api.mewl` |
+| Find components in the cached models | `mewl model --file order-api.mewl --module http --search listener` |
+| Look up the Mewl syntax for an error handler | `mewl syntax on_error` |
 | Check the YAML before generating | `mewl validate order-api.mewl --json` |
 | Generate or update Mule XML | `mewl generate order-api.mewl` |
 

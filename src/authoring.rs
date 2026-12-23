@@ -11,7 +11,7 @@ struct Schema {
     processor_scopes: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub(super) struct Component {
     pub alias: Option<String>,
     #[serde(default)]
@@ -19,7 +19,7 @@ pub(super) struct Component {
     pub properties: Map<Property>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub(super) struct Property {
     #[serde(rename = "type")]
     pub value_type: String,
@@ -164,6 +164,15 @@ fn script_node(name: &str, script: Script, variable: Option<String>) -> Result<N
     Ok(value)
 }
 
+pub(super) fn legacy_handler_key(name: &str) -> bool {
+    matches!(name.strip_prefix("core:").unwrap_or(name), "on-error-continue" | "on-error-propagate")
+}
+
+pub(super) fn handler_key_message(name: &str) -> String {
+    let strategy = if name.ends_with("continue") { "continue" } else { "propagate" };
+    format!("`{name}` is not a valid Mewl error handler key here. Use `on_error` with a list item containing `strategy: {strategy}`, `error_type: ANY`, and `steps`. Run `mewl syntax on_error` for an example.")
+}
+
 pub(super) fn lower(component: String, mut body: Map<Value>) -> Result<Node> {
     let mut children = Vec::new();
     let canonical = canonical(&component).to_owned();
@@ -220,7 +229,11 @@ pub(super) fn lower(component: String, mut body: Map<Value>) -> Result<Node> {
         }
     }
     let handlers = if matches!(canonical.as_str(), "try" | "core:try") {
-        take::<Vec<Handler>>(&mut body, "on_error")?
+        if let Some(key) = body.keys().find(|key| legacy_handler_key(key)) {
+            anyhow::bail!("{}", handler_key_message(key));
+        }
+        take::<Vec<Handler>>(&mut body, "on_error")
+            .map_err(|error| anyhow::anyhow!("Invalid Try on_error: {error}. Run `mewl syntax on_error`."))?
     } else {
         None
     };
@@ -255,13 +268,12 @@ pub(super) fn lower(component: String, mut body: Map<Value>) -> Result<Node> {
     }
     if let Some(handlers) = handlers.filter(|handlers| !handlers.is_empty()) {
         let handlers = handlers.into_iter().map(|handler| {
-            ensure!(matches!(handler.strategy.as_str(), "continue" | "propagate"), "Unknown error strategy {}", handler.strategy);
-            let mut handler_node = node(&format!("core:on-error-{}", handler.strategy),
+            let mut handler_node = node(&format!("core:{}", handler.strategy.xml_tag()),
                 Map::from([("type".into(), handler.error_type)]), handler.steps);
             handler_node.description = handler.description;
             handler_node.documentation = handler.documentation;
-            Ok(handler_node)
-        }).collect::<Result<_>>()?;
+            handler_node
+        }).collect();
         children.push(node("core:error-handler", Map::new(), handlers));
     }
     let attrs = attributes(body)?;
@@ -395,14 +407,13 @@ pub(super) fn fold(value: &Node) -> Option<(&str, Map<Value>)> {
         if let Some((handler, steps)) = value.children.split_last() {
             if handler.component == "core:error-handler" && simple(handler) && handler.attrs.is_empty() {
                 let handlers = handler.children.iter().map(|entry| {
-                    let strategy = entry.component.strip_prefix("core:on-error-")?;
-                    if !matches!(strategy, "continue" | "propagate") || entry.attrs.len() != 1
-                        || entry.file_name.is_some() || entry.text.is_some()
+                    let strategy = super::HandlerStrategy::from_xml_tag(entry.component.strip_prefix("core:")?)?;
+                    if entry.attrs.len() != 1 || entry.file_name.is_some() || entry.text.is_some()
                     {
                         return None;
                     }
                     Some(Handler {
-                        strategy: strategy.into(), error_type: entry.attrs.get("type")?.clone(),
+                        strategy, error_type: entry.attrs.get("type")?.clone(),
                         description: entry.description.clone(), documentation: entry.documentation.clone(),
                         steps: entry.children.clone(),
                     })
