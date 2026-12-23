@@ -85,6 +85,15 @@ impl Model<'_> {
             }
         };
         let mut diagnostics = Vec::new();
+        if node.file_name.is_some() && role != Role::Config {
+            diagnostics.push(
+                Diagnostic::new(
+                    "configuration-file",
+                    "Use fileName on top-level configurations.",
+                )
+                .at(Key("fileName")),
+            );
+        }
         if role != Role::Child && definition.role != role {
             diagnostics.push(
                 Diagnostic::new(
@@ -336,12 +345,34 @@ fn validate(app: &App, registry: &Registry, existing: Option<&References>) -> Ve
         );
     }
 
+    let mut config_files = Map::new();
+    for (index, config) in app.configs.iter().enumerate() {
+        let name = config.config_file();
+        let previous = config_files.insert(name.to_ascii_lowercase(), name);
+        if !super::valid_xml_file(name) || previous.is_some_and(|previous| previous != name) {
+            diagnostics.push(
+                Diagnostic::new(
+                    "configuration-file",
+                    "Use a relative .xml path with consistent capitalization.",
+                )
+                .at(Key("fileName"))
+                .at(Index(index))
+                .at(Key("configs")),
+            );
+        }
+    }
     let mut filenames = BTreeSet::new();
+    if !app.flows.is_empty() {
+        filenames.insert("application.xml".into());
+    }
     let mut names: BTreeSet<_> = references.flows.iter().collect();
     for (file_index, file) in app.files.iter().enumerate() {
-        if !super::valid_flow_file(&file.name) {
+        if !super::valid_xml_file(&file.name)
+            || file.name.eq_ignore_ascii_case("global.xml")
+            || config_files.contains_key(&file.name.to_ascii_lowercase())
+        {
             diagnostics.push(Diagnostic::new("flow-file-name",
-                "Use a relative .xml path under src/main/mule. The root global.xml is reserved for configuration.")
+                "Use a relative .xml path under src/main/mule. Flow and configuration files must have different paths.")
                 .at(Key("fileName")).at(Index(file_index)).at(Key("files")));
         }
         if !filenames.insert(file.name.to_ascii_lowercase()) {
@@ -364,13 +395,38 @@ fn validate(app: &App, registry: &Registry, existing: Option<&References>) -> Ve
             );
         }
     }
+    for (index, config) in app.configs.iter().enumerate() {
+        let name = config.config_file();
+        let conflict = filenames.contains(&name.to_ascii_lowercase())
+            || Path::new(name)
+                .ancestors()
+                .skip(1)
+                .filter_map(Path::to_str)
+                .map(str::to_ascii_lowercase)
+                .any(|path| filenames.contains(&path) || config_files.contains_key(&path));
+        if conflict {
+            diagnostics.push(
+                Diagnostic::new(
+                    "configuration-file-conflict",
+                    "The configuration path conflicts with another Mule XML file.",
+                )
+                .at(Key("fileName"))
+                .at(Index(index))
+                .at(Key("configs")),
+            );
+        }
+    }
     for (file_index, file) in app.files.iter().enumerate() {
         let conflict = Path::new(&file.name)
             .ancestors()
             .skip(1)
             .filter_map(Path::to_str)
             .map(str::to_ascii_lowercase)
-            .any(|path| path == "global.xml" || filenames.contains(&path));
+            .any(|path| {
+                path == "global.xml"
+                    || filenames.contains(&path)
+                    || config_files.contains_key(&path)
+            });
         if conflict {
             diagnostics.push(
                 Diagnostic::new(
@@ -487,14 +543,25 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
                 return Ok((vec![diagnostic], 0));
             }
         };
+        let mut diagnostics = Vec::new();
+        for index in models::missing_dependencies(&app)? {
+            let dependency = &app.dependencies[index];
+            diagnostics.push(Diagnostic::new("dependency-unresolved", format!(
+                "Couldn't find dependency {}:{}:{} in the local cache. Run Mewl: Fetch All Dependencies.",
+                dependency.group, dependency.artifact, dependency.version,
+            )).at(Segment::Index(index)).at(Segment::Key("dependencies")));
+        }
         let registry = match models::registry_for_app(project, &app) {
             Ok(registry) => registry,
-            Err(error) => return Ok((vec![Diagnostic::new("model", format!("{error:#}"))], 0)),
+            Err(error) => {
+                diagnostics.push(Diagnostic::new("model", format!("{error:#}")));
+                return Ok((diagnostics, 0));
+            }
         };
         let references = project
             .map(|directory| project::references(directory, &app, &registry))
             .transpose()?;
-        let diagnostics = validate(&app, &registry, references.as_ref());
+        diagnostics.extend(validate(&app, &registry, references.as_ref()));
         if !diagnostics.is_empty() {
             return Ok((diagnostics, 0));
         }

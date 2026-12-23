@@ -48,6 +48,12 @@ enum Command {
     },
     /// Download and cache a specific connector version.
     Fetch { connector: String, version: String },
+    /// Resolve all dependencies for a YAML document in one Maven invocation.
+    FetchAll {
+        input: PathBuf,
+        #[arg(long)]
+        stdin: bool,
+    },
     /// Print the JSON model used by the editor.
     Model {
         #[arg(long)]
@@ -184,6 +190,8 @@ impl Documentation {
 #[serde(deny_unknown_fields)]
 struct Node {
     component: String,
+    #[serde(default, rename = "fileName", skip_serializing_if = "Option::is_none")]
+    file_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     description: Option<String>,
     #[serde(default, skip_serializing_if = "Documentation::is_empty")]
@@ -243,18 +251,111 @@ struct FlowFile {
     flows: Vec<Flow>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "DependencyInput")]
 struct DeclaredDependency {
     group: String,
     artifact: String,
     version: String,
-    #[serde(default)]
     classifier: Option<String>,
-    #[serde(default, rename = "type")]
     packaging: Option<String>,
-    #[serde(default)]
     scope: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum DependencyInput {
+    Coordinate(String),
+    Detailed {
+        group: String,
+        artifact: String,
+        version: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        classifier: Option<String>,
+        #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+        packaging: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+    },
+}
+
+fn pinned_coordinate_part(value: &str) -> bool {
+    !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+fn pinned_version(value: &str) -> bool {
+    pinned_coordinate_part(value)
+        && !["LATEST", "RELEASE"].iter().any(|alias| alias.eq_ignore_ascii_case(value))
+}
+
+impl Serialize for DeclaredDependency {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        if self.classifier.as_deref() == Some("mule-plugin")
+            && self.packaging.is_none()
+            && self.scope.is_none()
+            && pinned_coordinate_part(&self.group)
+            && pinned_coordinate_part(&self.artifact)
+            && pinned_version(&self.version)
+        {
+            return serializer.serialize_str(&format!("{}:{}:{}", self.group, self.artifact, self.version));
+        }
+        DependencyInput::Detailed {
+            group: self.group.clone(),
+            artifact: self.artifact.clone(),
+            version: self.version.clone(),
+            classifier: self.classifier.clone(),
+            packaging: self.packaging.clone(),
+            scope: self.scope.clone(),
+        }.serialize(serializer)
+    }
+}
+
+impl TryFrom<DependencyInput> for DeclaredDependency {
+    type Error = String;
+
+    fn try_from(input: DependencyInput) -> std::result::Result<Self, Self::Error> {
+        match input {
+            DependencyInput::Coordinate(coordinate) => {
+                let pieces = coordinate.split(':').collect::<Vec<_>>();
+                let [group, artifact, version] = pieces.as_slice() else {
+                    return Err(format!(
+                        "Expected group:artifact:version, got {coordinate:?}"
+                    ));
+                };
+                if !pinned_coordinate_part(group)
+                    || !pinned_coordinate_part(artifact)
+                    || !pinned_version(version)
+                {
+                    return Err(format!(
+                        "Expected a pinned Maven coordinate, got {coordinate:?}"
+                    ));
+                }
+                Ok(Self {
+                    group: (*group).into(),
+                    artifact: (*artifact).into(),
+                    version: (*version).into(),
+                    classifier: Some("mule-plugin".into()),
+                    packaging: None,
+                    scope: None,
+                })
+            }
+            DependencyInput::Detailed {
+                group,
+                artifact,
+                version,
+                classifier,
+                packaging,
+                scope,
+            } => Ok(Self {
+                group,
+                artifact,
+                version,
+                classifier,
+                packaging,
+                scope,
+            }),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -269,6 +370,8 @@ struct App {
     dependencies: Vec<DeclaredDependency>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     project_files: Map<portable::File>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_files_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     configs: Vec<Node>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -431,7 +534,17 @@ fn local_resource(base: &Path, name: &str) -> Result<Vec<u8>> {
     }
     bail!("Resource {name} was not found in resources/ or the Maven project's src/main/resources/")
 }
+impl Node {
+    fn config_file(&self) -> &str {
+        self.file_name.as_deref().unwrap_or("global.xml")
+    }
+}
+
 impl App {
+    fn assets(&self, base: &Path) -> Result<Map<Vec<u8>>> {
+        portable::load(base, self.project_files_dir.as_deref(), &self.project_files)
+    }
+
     fn flow_files(&self) -> impl Iterator<Item = (&str, &[Flow])> {
         std::iter::once(("application.xml", self.flows.as_slice()))
             .filter(|(_, flows)| !flows.is_empty())
@@ -443,9 +556,8 @@ impl App {
     }
 }
 
-fn valid_flow_file(name: &str) -> bool {
+fn valid_xml_file(name: &str) -> bool {
     name.ends_with(".xml")
-        && !name.eq_ignore_ascii_case("global.xml")
         && name.split('/').all(|part| {
             !matches!(part, "" | "." | "..")
                 && part
@@ -456,7 +568,7 @@ fn valid_flow_file(name: &str) -> bool {
 
 fn compile_validated(a: &App, r: &Registry, base: &Path) -> Result<Map<Vec<u8>>> {
     let mut rs = BTreeSet::new();
-    let mut files = portable::unpack(&a.project_files)?;
+    let mut files = a.assets(base)?;
     for resource in a.resources.iter().chain(&a.properties) {
         if rs.insert(resource) {
             let name = format!("src/main/resources/{resource}");
@@ -487,15 +599,15 @@ fn render_application(a: &App, r: &Registry, mut files: Map<Vec<u8>>) -> Result<
             "Duplicate configuration {name}"
         );
     }
-    let mut global_modules = BTreeSet::new();
-    let mut global = String::new();
-    for c in &a.configs {
-        global.push_str(&node_xml(c, &mut global_modules)?);
+    let mut configs: Map<(String, BTreeSet<String>)> = Map::new();
+    for config in &a.configs {
+        let (body, modules) = configs.entry(config.config_file().into()).or_default();
+        body.push_str(&node_xml(config, modules)?);
     }
-    if !global.is_empty() {
+    for (name, (body, modules)) in configs {
         files.insert(
-            "src/main/mule/global.xml".into(),
-            doc(&global, &global_modules, r)?.into_bytes(),
+            format!("src/main/mule/{name}"),
+            doc(&body, &modules, r)?.into_bytes(),
         );
     }
     for (name, flows) in a.flow_files() {
@@ -802,10 +914,6 @@ fn input_base(input: &Path) -> &Path {
 
 fn declared_pom(app: &App, assets: &Map<Vec<u8>>) -> Result<Option<Vec<u8>>> {
     if let Some(pom) = assets.get("pom.xml") {
-        ensure!(
-            app.dependencies.is_empty(),
-            "Define dependencies in the embedded pom.xml or in dependencies"
-        );
         project::validate_pom(pom)?;
         Ok(Some(pom.clone()))
     } else if app.dependencies.is_empty() {
@@ -838,6 +946,7 @@ fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> 
         }
         return project::generate_snapshot(
             serde_yaml::from_value(yaml).context("Invalid structural Mule YAML")?,
+            input_base(input),
             output,
         );
     }
@@ -854,7 +963,7 @@ fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> 
         }
         _ => {}
     }
-    let assets = portable::unpack(&app.project_files)?;
+    let assets = app.assets(input_base(input))?;
     let pom = match source {
         Some(project) => Some(fs::read(project.join("pom.xml"))?),
         None => declared_pom(&app, &assets)?,
@@ -881,6 +990,38 @@ fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> 
     Ok(())
 }
 
+fn fetch_all(input: &Path, stdin: bool) -> Result<()> {
+    let app: App = if stdin {
+        serde_yaml::from_reader(std::io::stdin().lock()).context("Invalid Mule application YAML")?
+    } else {
+        load(input)?
+    };
+    let assets = app.assets(input_base(input))?;
+    let has_exported_pom = assets.contains_key("pom.xml");
+    match (app.dependencies.is_empty() || has_exported_pom, input_project(input)) {
+        (true, Some(project)) => project::prepare(&project)?,
+        _ => {
+            let pom = declared_pom(&app, &assets)?
+                .context("Add dependencies to the YAML or open a Maven project")?;
+            project::resolve_pom(&pom, &assets)?;
+        }
+    }
+    if has_exported_pom {
+        let missing = models::missing_dependencies(&app)?;
+        if !missing.is_empty() {
+            let dependencies = missing.into_iter().map(|index| app.dependencies[index].clone()).collect::<Vec<_>>();
+            let pom = render_pom(&app, &dependencies, project::STARTER_RUNTIME, "4.10.4")?;
+            project::resolve_pom(pom.as_bytes(), &assets)?;
+        }
+    }
+    if !models::missing_dependencies(&app)?.is_empty() {
+        bail!("Some dependencies are still missing from the local cache. Run mewl validate to see which ones.");
+    }
+    println!("Finished fetching project dependencies");
+    println!("Model database: {}", models::home()?.join("models.sqlite3").display());
+    Ok(())
+}
+
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Init => project::init(Path::new(".")),
@@ -888,7 +1029,7 @@ fn main() -> Result<()> {
         Command::Uninstall { binary } => uninstall::run(binary),
         Command::Plan { input, output } => {
             let app: App = load(&input)?;
-            let assets = portable::unpack(&app.project_files)?;
+            let assets = app.assets(input_base(&input))?;
             let pom = if let Some(pom) = declared_pom(&app, &assets)? {
                 pom
             } else {
@@ -902,6 +1043,7 @@ fn main() -> Result<()> {
         }
         Command::Prepare { project } => project::prepare(&project),
         Command::Fetch { connector, version } => models::fetch(&connector, &version),
+        Command::FetchAll { input, stdin } => fetch_all(&input, stdin),
         Command::Model { project, stdin } => {
             let app = if stdin {
                 let mut yaml = Vec::new();

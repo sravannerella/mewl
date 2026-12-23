@@ -34,8 +34,22 @@ pub(super) fn application(
         name: coordinate("artifactId")?,
         group: coordinate("groupId")?,
         version: coordinate("version")?,
-        dependencies: Vec::new(),
-        project_files: super::portable::capture(files),
+        dependencies: registry.modules.values()
+            .filter_map(|module| module.dependency.as_ref())
+            .map(|dependency| (&dependency.group, &dependency.artifact, &dependency.version))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(|(group, artifact, version)| super::DeclaredDependency {
+                group: group.clone(),
+                artifact: artifact.clone(),
+                version: version.clone(),
+                classifier: Some("mule-plugin".into()),
+                packaging: None,
+                scope: None,
+            })
+            .collect(),
+        project_files: Map::new(),
+        project_files_dir: None,
         configs: Vec::new(),
         files: Vec::new(),
         flows: Vec::new(),
@@ -58,9 +72,14 @@ pub(super) fn application(
                 root.has_tag_name((CORE, "mule")),
                 "Unsupported XML root in {name}"
             );
-            if relative == "global.xml" {
+            let is_flow = |node: Xml<'_, '_>| {
+                node.has_tag_name((CORE, "flow")) || node.has_tag_name((CORE, "sub-flow"))
+            };
+            if !root.children().any(is_flow) {
                 for node in root.children().filter(Xml::is_element) {
-                    app.configs.push(component(node, registry)?);
+                    let mut config = component(node, registry)?;
+                    config.file_name = (relative != "global.xml").then(|| relative.to_owned());
+                    app.configs.push(config);
                 }
             } else {
                 let flows = root
@@ -121,6 +140,7 @@ fn component(xml: Xml<'_, '_>, registry: &Registry) -> Result<Node> {
         .collect();
     Ok(Node {
         component: format!("{prefix}:{}", name.name()),
+        file_name: None,
         description: description(xml),
         documentation: documentation(xml),
         attrs,

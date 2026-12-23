@@ -27,11 +27,11 @@ function formatDocument(document, _options, token) {
   return [vscode.TextEdit.replace(range, formatted)];
 }
 
-function cli(document, args, source, callback) {
+function cli(document, args, source, callback, timeout = 10000) {
   const folder = vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath;
   const executable = vscode.workspace.getConfiguration("mewl", document.uri).get("executable", "mewl");
   const child = execFile(executable, args, {
-    cwd: folder ?? path.dirname(document.fileName), timeout: 10000, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
+    cwd: folder ?? path.dirname(document.fileName), timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
   }, callback);
   child.stdin.on("error", () => {});
   child.stdin.end(source);
@@ -77,6 +77,7 @@ function readModel(document, token) {
 function activate(context) {
   const diagnostics = vscode.languages.createDiagnosticCollection("mewl");
   const pending = new Map();
+  const switching = new Set();
   const output = vscode.window.createOutputChannel("Mewl");
 
   function cancel(uri) {
@@ -89,6 +90,17 @@ function activate(context) {
   }
 
   function schedule(document) {
+    if (document.uri.scheme === "file" && document.languageId === "yaml" &&
+        documentKind(document.getText(), "yaml") &&
+        vscode.workspace.getConfiguration("mewl", document.uri).get("autoLanguageMode", true) &&
+        !switching.has(document.uri.toString())) {
+      const key = document.uri.toString();
+      switching.add(key);
+      vscode.languages.setTextDocumentLanguage(document, "mewl")
+        .then(updated => schedule(updated), error => output.appendLine(error.message))
+        .finally(() => switching.delete(key));
+      return;
+    }
     cancel(document.uri);
     if (!isApplication(document)) {
       diagnostics.delete(document.uri);
@@ -131,9 +143,36 @@ function activate(context) {
     vscode.workspace.textDocuments.forEach(schedule);
   }
 
+  async function fetchAll() {
+    const document = vscode.window.activeTextEditor?.document;
+    if (!document || !isApplication(document)) {
+      vscode.window.showWarningMessage("Open a Mewl application YAML file to fetch its dependencies.");
+      return;
+    }
+    const succeeded = await vscode.window.withProgress({
+      location: vscode.ProgressLocation.Notification,
+      title: "Mewl: Fetching dependencies",
+    }, () => new Promise(resolve => {
+      cli(document, ["fetch-all", document.fileName, "--stdin"], document.getText(), (error, stdout, stderr) => {
+        if (stdout.trim()) { output.appendLine(stdout.trim()); }
+        if (stderr.trim()) { output.appendLine(stderr.trim()); }
+        if (error) { output.appendLine(error.message); }
+        resolve(!error);
+      }, 300000);
+    }));
+    refresh();
+    if (succeeded) {
+      vscode.window.showInformationMessage("Mewl dependencies are ready.");
+    } else {
+      vscode.window.showErrorMessage("Mewl couldn’t fetch all dependencies. See the Mewl output channel.");
+      output.show(true);
+    }
+  }
+
   const watcher = vscode.workspace.createFileSystemWatcher("**/{pom.xml,mewl-models.json,rusty-models.json}");
   context.subscriptions.push(diagnostics, output, watcher,
     vscode.commands.registerCommand("mewl.refresh", refresh),
+    vscode.commands.registerCommand("mewl.fetchAll", fetchAll),
     vscode.languages.registerDocumentFormattingEditProvider(
       [...muleDocuments, { language: "mewl", scheme: "untitled" }],
       { provideDocumentFormattingEdits: formatDocument },
@@ -249,14 +288,23 @@ function modelHover(document, field, model) {
     if (metadata?.description) {
       contents.appendText(`\n\n${metadata.description}`);
     }
+    if (field.parameter === "tlsContext" && rule.children?.includes("tls:context")) {
+      contents.appendText("\n\nReference a named TLS context here. For inline settings, add tls:context under children.");
+    }
   } else {
     contents.appendCodeblock(field.component, "text");
     contents.appendText(`Role: ${rule.role}`);
     if (rule.required.length) {
       contents.appendText(`\n\nRequired parameters: ${rule.required.join(", ")}`);
     }
+    if (rule.optional.length) {
+      contents.appendText(`\n\nOptional parameters: ${rule.optional.join(", ")}`);
+    }
     if (rule.required_children?.length) {
       contents.appendText(`\n\nRequired children: ${rule.required_children.join(", ")}`);
+    }
+    if (rule.children?.length) {
+      contents.appendText(`\n\nAvailable children: ${rule.children.join(", ")}`);
     }
   }
   return new vscode.Hover(contents, new vscode.Range(
@@ -292,6 +340,7 @@ function completions(document, position, model) {
       }
       const componentPosition = document.positionAt(component.key.range[0]);
       const parameter = map.items.find(pair => ["parameters", "attrs"].includes(pair.key?.value));
+      const mapEnd = map.range?.[2] ?? component.value?.range?.[2] ?? cursor;
       let mode;
       if (componentPosition.line === position.line && activeField?.[1] === "component") {
         mode = "component";
@@ -304,13 +353,18 @@ function completions(document, position, model) {
           mode = "parameter";
         }
       }
+      if (!mode && !activeField && typeof component.value?.value === "string" &&
+          componentPosition.line < position.line && indent === componentPosition.character &&
+          cursor >= mapEnd && !source.slice(mapEnd, cursor - line.trim().length).trim()) {
+        mode = "fields";
+      }
       if (!mode || (context && context.offset > component.key.range[0])) {
         return;
       }
       const enclosingRule = parentRule(model, ancestorComponents(parents));
       const section = [...parents].reverse().find(parent => isPair(parent) &&
         ["source", "configs", "steps", "children"].includes(parent.key?.value))?.key?.value;
-      context = { offset: component.key.range[0], mode, parentRule: enclosingRule, section, parameter, component: component.value?.value };
+      context = { offset: component.key.range[0], mode, parentRule: enclosingRule, section, parameter, component: component.value?.value, map };
     },
   });
 
@@ -324,14 +378,38 @@ function completions(document, position, model) {
           .map(([name]) => `${prefix}:${name}`));
     return names.map(name => completionItem(name, kinds.Class, position, activeField[2], role));
   }
-  if (context?.mode !== "parameter") {
+  if (!context) {
     return [];
   }
   const rule = componentRule(model, context.component, context.parentRule);
   if (!rule) {
     return [];
   }
+  if (context.mode === "fields") {
+    const fields = [];
+    if (!context.parameter && (rule.required.length || rule.optional.length)) {
+      fields.push(["parameters", "Connector parameters"]);
+    }
+    if (!context.map.has("children") && rule.children?.length) {
+      fields.push(["children", "Nested connector components"]);
+    }
+    if (context.section === "configs" && !context.map.has("fileName")) {
+      fields.push(["fileName", "Output path under src/main/mule"]);
+    }
+    return fields.map(([name, detail]) => {
+      const item = completionItem(name, kinds.Property, position, line.trim(), detail);
+      item.insertText = name === "fileName" ? "fileName: " : `${name}:\n  `;
+      return item;
+    });
+  }
   if (activeField) {
+    if (activeField[1] === "tlsContext" && rule.children?.includes("tls:context")) {
+      const configs = yaml.get("configs", true)?.items ?? [];
+      return configs.filter(config => isMap(config) && config.get("component") === "tls:context")
+        .map(config => (config.get("parameters", true) ?? config.get("attrs", true))?.get?.("name"))
+        .filter(name => typeof name === "string" && name.length)
+        .map(name => completionItem(name, kinds.EnumMember, position, activeField[2], "Named TLS context"));
+    }
     const metadata = rule.parameters?.[activeField[1]];
     const choices = metadata?.choices?.length ? metadata.choices : metadata?.default != null ? [metadata.default] : [];
     return choices.map(value => completionItem(value, kinds.EnumMember, position, activeField[2],

@@ -3,7 +3,7 @@
   "displayName": "Mewl",
   "publisher": "sravan-nerella",
   "description": "Mewl language support, connector-aware editing, and YAML formatting.",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -31,6 +31,10 @@
       {
         "command": "mewl.refresh",
         "title": "Mewl: Refresh Diagnostics"
+      },
+      {
+        "command": "mewl.fetchAll",
+        "title": "Mewl: Fetch All Dependencies"
       }
     ],
     "configuration": {
@@ -41,6 +45,12 @@
           "default": "mewl",
           "scope": "resource",
           "description": "Path to the Mewl executable, or its name on PATH."
+        },
+        "mewl.autoLanguageMode": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Switch recognized Mewl YAML files to the Mule language mode."
         }
       }
     },
@@ -48,6 +58,7 @@
       {
         "id": "mewl",
         "aliases": [
+          "Mule",
           "Mewl"
         ],
         "extensions": [

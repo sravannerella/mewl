@@ -35,7 +35,7 @@ enum Loader {
     Unsupported(String),
 }
 
-fn home() -> Result<PathBuf> {
+pub(super) fn home() -> Result<PathBuf> {
     let path = match env::var_os("MEWL_HOME") {
         Some(path) => PathBuf::from(path),
         None => {
@@ -76,6 +76,10 @@ fn database(home: &Path) -> Result<Connection> {
         CREATE TABLE IF NOT EXISTS selected_models (
             format INTEGER, prefix TEXT, group_id TEXT, artifact TEXT, version TEXT, sha TEXT,
             PRIMARY KEY (format, prefix)
+        );
+        CREATE TABLE IF NOT EXISTS resolved_dependencies (
+            group_id TEXT, artifact TEXT, version TEXT, classifier TEXT,
+            PRIMARY KEY (group_id, artifact, version, classifier)
         );",
     )?;
     Ok(db)
@@ -144,6 +148,34 @@ fn builtins() -> Registry {
         artifact_sha256: None,
         components,
     };
+    // Mule runtime's mule-tls.xsd defines these shared elements referenced by connector schemas.
+    let store_type = super::Parameter {
+        default: Some("jks".into()),
+        description: Some("Java store type, for example jks, jceks, or pkcs12.".into()),
+        ..Default::default()
+    };
+    let mut trust_store = rule(
+        Role::Child,
+        &[],
+        &["path", "password", "type", "algorithm", "insecure"],
+        &[],
+    );
+    trust_store.parameters.insert("type".into(), store_type.clone());
+    let mut key_store = rule(
+        Role::Child,
+        &[],
+        &["path", "type", "alias", "keyPassword", "password", "algorithm"],
+        &[],
+    );
+    key_store.parameters.insert("type".into(), store_type);
+    trust_store.parameters.insert(
+        "insecure".into(),
+        super::Parameter {
+            choices: vec!["true".into(), "false".into()],
+            default: Some("false".into()),
+            ..Default::default()
+        },
+    );
     Registry {
         modules: Map::from([
             (
@@ -164,6 +196,53 @@ fn builtins() -> Registry {
                         (
                             "set-payload".into(),
                             rule(Role::Processor, &["value"], &["mimeType", "encoding"], &[]),
+                        ),
+                    ]),
+                ),
+            ),
+            (
+                "tls".into(),
+                module(
+                    "http://www.mulesoft.org/schema/mule/tls",
+                    "mule-tls.xsd",
+                    Map::from([
+                        (
+                            "context".into(),
+                            rule(
+                                Role::Config,
+                                &[],
+                                &["name", "enabledProtocols", "enabledCipherSuites"],
+                                &["tls:trust-store", "tls:key-store", "tls:revocation-check"],
+                            ),
+                        ),
+                        ("trust-store".into(), trust_store),
+                        ("key-store".into(), key_store),
+                        (
+                            "revocation-check".into(),
+                            rule(
+                                Role::Child,
+                                &[],
+                                &[],
+                                &[
+                                    "tls:standard-revocation-check",
+                                    "tls:crl-file",
+                                    "tls:custom-ocsp-responder",
+                                ],
+                            ),
+                        ),
+                        (
+                            "standard-revocation-check".into(),
+                            rule(
+                                Role::Child,
+                                &[],
+                                &["onlyEndEntities", "preferCrls", "noFallback", "softFail"],
+                                &[],
+                            ),
+                        ),
+                        ("crl-file".into(), rule(Role::Child, &[], &["path"], &[])),
+                        (
+                            "custom-ocsp-responder".into(),
+                            rule(Role::Child, &[], &["url", "certAlias"], &[]),
                         ),
                     ]),
                 ),
@@ -271,6 +350,53 @@ pub(super) fn registry_for_app(project: Option<&Path>, app: &super::App) -> Resu
     Ok(registry)
 }
 
+pub(super) fn missing_dependencies(app: &super::App) -> Result<Vec<usize>> {
+    if app.dependencies.is_empty() {
+        return Ok(Vec::new());
+    }
+    let db = database(&home()?)?;
+    let mut missing = Vec::new();
+    for (index, dependency) in app.dependencies.iter().enumerate() {
+        if dependency.packaging.as_deref().is_some_and(|packaging| packaging != "jar") {
+            continue;
+        }
+        let found = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM resolved_dependencies WHERE group_id=?1 AND artifact=?2 AND version=?3 AND classifier=?4)
+                OR (?4='mule-plugin' AND EXISTS(SELECT 1 FROM models WHERE group_id=?1 AND artifact=?2 AND version=?3))",
+            params![dependency.group, dependency.artifact, dependency.version, dependency.classifier.as_deref().unwrap_or("")],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !found {
+            missing.push(index);
+        }
+    }
+    Ok(missing)
+}
+
+fn record_jar(db: &Connection, directory: &Path, jar: &Path) -> Result<()> {
+    let relative = super::project::relative(directory, jar)?;
+    let parts = relative.split('/').collect::<Vec<_>>();
+    let [group @ .., artifact, version, filename] = parts.as_slice() else {
+        return Ok(());
+    };
+    let Some(stem) = filename.strip_suffix(".jar") else {
+        return Ok(());
+    };
+    let base = format!("{artifact}-{version}");
+    let classifier = if stem == base {
+        ""
+    } else if let Some(classifier) = stem.strip_prefix(&format!("{base}-")) {
+        classifier
+    } else {
+        return Ok(());
+    };
+    db.execute(
+        "INSERT OR IGNORE INTO resolved_dependencies VALUES (?, ?, ?, ?)",
+        params![group.join("."), artifact, version, classifier],
+    )?;
+    Ok(())
+}
+
 fn maven(directory: &Path, arguments: &[&str]) -> Result<()> {
     let status = Command::new(if cfg!(windows) { "mvn.cmd" } else { "mvn" })
         .current_dir(directory)
@@ -289,7 +415,6 @@ pub(super) fn resolve_dependencies(project: &Path, directory: &Path) -> Result<(
         goal.as_str(),
         output.as_str(),
         "-Dmdep.useRepositoryLayout=true",
-        "-DincludeScope=runtime",
         "-DincludeTypes=jar",
     ];
     maven(project, &args)
@@ -452,6 +577,9 @@ pub(super) fn cache_dependencies(
     let mut keys = Vec::new();
     let mut found = false;
     let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for jar in &jars {
+        record_jar(&transaction, directory, jar)?;
+    }
     for (index, connector) in connectors.into_iter().enumerate() {
         let key = &connector.key;
         let prefix = if let Some((prefix, _)) = cached(&transaction, key)? {

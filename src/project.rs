@@ -19,11 +19,11 @@ pub(super) fn safe_relative(path:&Path)->Result<()> {
     ensure!(!path.as_os_str().is_empty() && path.components().all(|c|matches!(c,Component::Normal(_))),"Unsafe path: {}",path.display());
     Ok(())
 }
-fn relative(root:&Path,p:&Path)->Result<String> {
+pub(super) fn relative(root:&Path,p:&Path)->Result<String> {
     let rel=p.strip_prefix(root)?; safe_relative(rel)?;
     Ok(rel.to_str().context("Non UTF-8 path")?.replace(std::path::MAIN_SEPARATOR,"/"))
 }
-fn walk(root:&Path,dir:&Path,out:&mut Vec<PathBuf>)->Result<()> {
+pub(super) fn walk(root:&Path,dir:&Path,out:&mut Vec<PathBuf>)->Result<()> {
     if !dir.exists(){return Ok(())}
     ensure!(!fs::symlink_metadata(dir)?.file_type().is_symlink(),"Symlink refused: {}",dir.display());
     for item in fs::read_dir(dir)? {
@@ -203,9 +203,7 @@ fn regular_files(directory: &Path, paths: &mut Vec<PathBuf>) -> Result<()> {
 pub(super) fn references(project: &Path, app: &App, registry: &Registry) -> Result<References> {
     let mut references = References::default();
     let mut covered: BTreeSet<_> = app.flow_files().map(|(path, _)| path.to_ascii_lowercase()).collect();
-    if !app.configs.is_empty() {
-        covered.insert("global.xml".into());
-    }
+    covered.extend(app.configs.iter().map(|config| config.config_file().to_ascii_lowercase()));
     let mule = project.join("src/main/mule");
     let mut paths = Vec::new();
     regular_files(&mule, &mut paths)?;
@@ -385,6 +383,8 @@ pub(super) struct Manifest {
     xml_files: Map<Snapshot>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     project_files: Map<super::portable::File>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_files_dir: Option<String>,
 }
 
 fn qname(name:&str)->Result<()>{
@@ -472,7 +472,7 @@ fn project_files(project:&Path)->Result<Map<Vec<u8>>>{
 pub(super) fn mule_xml(name:&str)->bool{
     (name.starts_with("src/main/mule/")||name.starts_with("src/test/munit/"))&&name.ends_with(".xml")
 }
-fn snapshot(files: &Map<Vec<u8>>) -> Result<(Vec<u8>, usize)> {
+fn snapshot(files: &Map<Vec<u8>>, assets: &str) -> Result<(Vec<u8>, usize)> {
     let source_files = files.iter().map(|(name, bytes)| (name.clone(), digest(bytes))).collect();
     let mut xml_files = Map::new();
     for (name, bytes) in files.iter().filter(|(name, _)| mule_xml(name)) {
@@ -483,17 +483,25 @@ fn snapshot(files: &Map<Vec<u8>>) -> Result<(Vec<u8>, usize)> {
     ensure!(count != 0, "No Mule XML found");
     let manifest = Manifest {
         format: "mewl-roundtrip-v1".into(), source_files, xml_files,
-        project_files: super::portable::capture(files),
+        project_files: Map::new(), project_files_dir: Some(assets.into()),
     };
     Ok((serde_yaml::to_string(&manifest)?.into_bytes(), count))
 }
 
+fn export_files(directory: &Path, name: &str, assets: &str, yaml: Vec<u8>, files: Map<Vec<u8>>) -> Result<()> {
+    let mut output = Map::from([(name.to_owned(), yaml)]);
+    output.extend(files.into_iter().filter(|(name, _)| !mule_xml(name)).map(|(name, bytes)| (format!("{assets}/{name}"), bytes)));
+    write_into(directory, output)
+}
+
 pub(super) fn reverse(project: &Path, output: &Path) -> Result<()> {
-    let (yaml, count) = snapshot(&project_files(project)?)?;
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(output)
-        .with_context(|| format!("Cannot create {}", output.display()))?;
-    file.write_all(&yaml)?;
-    println!("Exported {count} XML documents.");
+    ensure!(!output.exists(), "Output already exists: {}", output.display());
+    let name = output.file_name().and_then(|name| name.to_str()).context("Expected a YAML output filename")?;
+    let assets = format!("{name}.files");
+    let files = project_files(project)?;
+    let (yaml, count) = snapshot(&files, &assets)?;
+    export_files(super::input_base(output), name, &assets, yaml, files)?;
+    println!("Exported {count} XML documents and project assets in {assets}.");
     Ok(())
 }
 
@@ -526,27 +534,35 @@ pub(super) fn init(project: &Path) -> Result<()> {
     prepare(&project)?;
     let files = project_files(&project)?;
     let registry = super::models::registry(Some(&project))?;
-    let (path, yaml) = match super::import::application(&project, &files, &registry) {
-        Ok(app) => ("application.yaml", serde_yaml::to_string(&app)?.into_bytes()),
+    let (name, assets, yaml) = match super::import::application(&project, &files, &registry) {
+        Ok(mut app) => {
+            let mut name = "application.yaml";
+            let mut assets = "application.files";
+            app.project_files_dir = Some(assets.into());
+            let mut yaml = serde_yaml::to_string(&app)?.into_bytes();
+            let target = project.join(name);
+            if target.exists() && fs::read(&target)? != yaml {
+                name = "application.imported.yaml";
+                assets = "application.imported.files";
+                app.project_files_dir = Some(assets.into());
+                yaml = serde_yaml::to_string(&app)?.into_bytes();
+            }
+            (name, assets, yaml)
+        }
         Err(error) => {
             eprintln!("Using the structural YAML format to preserve the project: {error:#}");
-            ("application.snapshot.yaml", snapshot(&files)?.0)
+            let assets = "application.snapshot.files";
+            ("application.snapshot.yaml", assets, snapshot(&files, assets)?.0)
         }
     };
-    let target = project.join(path);
-    let name = if path == "application.yaml" && target.exists() && fs::read(&target)? != yaml {
-        "application.imported.yaml"
-    } else {
-        path
-    };
-    write_into(&project, Map::from([(name.into(), yaml)]))?;
-    println!("Exported Mule YAML to {name}");
+    export_files(&project, name, assets, yaml, files)?;
+    println!("Exported Mule YAML to {name} and project assets to {assets}");
     Ok(())
 }
 
-pub(super) fn generate_snapshot(manifest: Manifest, output: &Path) -> Result<()> {
+pub(super) fn generate_snapshot(manifest: Manifest, base: &Path, output: &Path) -> Result<()> {
     check_snapshot_format(&manifest)?;
-    let mut files = super::portable::unpack(&manifest.project_files)?;
+    let mut files = super::portable::load(base, manifest.project_files_dir.as_deref(), &manifest.project_files)?;
     ensure!(files.contains_key("pom.xml"), "This snapshot requires its original project. Run mewl generate with --prepared pointing to it.");
     for (name, entry) in manifest.xml_files {
         ensure!(mule_xml(&name), "Expected a Mule XML snapshot path: {name}");

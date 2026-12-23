@@ -9,7 +9,7 @@ function documentKind(source, languageId) {
   if (languageId === "mewl") {
     return "application";
   }
-  const hasLayout = /^(?:files|flows)\s*:/m.test(text);
+  const hasLayout = /^(?:files|flows|configs)\s*:/m.test(text);
   const hasVersion = /^format_version\s*:/m.test(text);
   const hasCoordinates = ["name", "group", "version"].every(key => new RegExp(`^${key}\\s*:`, "m").test(text));
   return hasLayout && (hasVersion || hasCoordinates) ? "application" : undefined;

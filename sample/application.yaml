@@ -4,23 +4,16 @@ group: com.example
 version: "1.0.0"
 
 dependencies:
-  - group: org.mule.connectors
-    artifact: mule-http-connector
-    version: "1.10.3"
-    classifier: mule-plugin
+  - org.mule.connectors:mule-http-connector:1.10.3
 
 resources:
   - dw/healthcheck.dwl
 
-project_files:
-  src/main/resources/dw/healthcheck.dwl: |
-    %dw 2.0
-    output application/json
-    ---
-    { status: "UP" }
+project_files_dir: starter.files
 
 configs:
-  - component: http:listener-config
+  - fileName: http-config.xml
+    component: http:listener-config
     description: Serve the health endpoint on port 8081.
     parameters:
       name: health-http
