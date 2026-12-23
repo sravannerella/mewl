@@ -10,7 +10,7 @@ A prebuilt `mewl` binary runs without Rust. To build and install from source, in
 
 ## Commands
 
-Run these commands from your Mule project directory. For `plan`, `prepare`, `install`, `validate`, and `generate`, omit the filename to use the first `.yaml` or `.yml` file in alphabetical order. Pass a path to select a different file.
+Run these commands from your Mule project directory. For `plan`, `prepare`, `install`, `validate`, and `generate`, omit the filename to use the first `.mewl` file in alphabetical order. If there is no `.mewl` file, Mewl checks `.yaml` and `.yml`. Pass a path to select a different file.
 
 | Step | Command | Result |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ Run these commands from your Mule project directory. For `plan`, `prepare`, `ins
 | Generate Mule files | `mewl generate` | Creates the Mule project or updates the selected XML in an existing project. |
 | Build | `mvn package` | Builds the Mule application JAR. |
 
-In a new directory, run `mewl .`, `mewl install`, and `mewl generate application.yaml`. The starter serves `GET /health` on port 8081. Set `MEWL_HOME` to choose the connector cache directory.
+In a new directory, run `mewl .`, `mewl install`, and `mewl generate application.mewl`. The starter serves `GET /health` on port 8081. Set `MEWL_HOME` to choose the connector cache directory.
 
 ## YAML layout
 
@@ -48,7 +48,7 @@ configs:
 
 All config components go in one file under `src/main/mule`. Set `configs.fileName` once or omit it to use `global.xml`.
 
-Use `files` to group flows by their output path relative to `src/main/mule`. See the [sample YAML](sample/application.yaml).
+Use `files` to group flows by their output path relative to `src/main/mule`. See the [sample YAML](sample/application.mewl).
 
 ```yaml
 files:
@@ -67,17 +67,17 @@ Put resource files under `resources/` and reference them directly from component
 
 ## Import an existing project
 
-Run `mewl .` from the directory with `pom.xml` and `src/main/mule`. Maven resolves the POM’s connector versions and Mewl exports supported XML to `application.yaml`. If that filename contains different YAML, Mewl writes `application.imported.yaml`.
+Run `mewl .` from the directory with `pom.xml` and `src/main/mule`. Maven resolves the POM’s connector versions and Mewl exports supported XML to `application.mewl`. If that filename contains different YAML, Mewl writes `application.imported.mewl`.
 
-After editing the export, run `mewl generate application.yaml` in the same project. Each filename in `files` or `configs` replaces its corresponding Mule XML file. In-place generation leaves unlisted files alone. When changing a filename for an existing config, move its XML file to the new path before generating. To write a separate project, use `mewl generate application.yaml --prepared . --output regenerated`.
+After editing the export, run `mewl generate application.mewl` in the same project. Each filename in `files` or `configs` replaces its corresponding Mule XML file. In-place generation leaves unlisted files alone. When changing a filename for an existing config, move its XML file to the new path before generating. To write a separate project, use `mewl generate application.mewl --prepared . --output regenerated`.
 
 Exports list resolved connector versions and store the original `pom.xml` and project assets in the project-local `.mewl/` folder by default. Set `project_files_dir` in the YAML to use a different folder. Keep the YAML and that folder together to regenerate elsewhere. Edit the POM to change Maven dependencies for an imported project. Maven still needs access to any private repositories or external parent POMs.
 
-For XML beyond the flow DSL, Mewl exports `application.snapshot.yaml` and its sibling asset folder. Edit the snapshot and run `mewl generate application.snapshot.yaml` to update selected XML or rebuild the project.
+For XML beyond the flow DSL, Mewl exports `application.snapshot.mewl` and its sibling asset folder. Edit the snapshot and run `mewl generate application.snapshot.mewl` to update selected XML or rebuild the project.
 
 ## VS Code
 
-Install the VSIX and open a Mewl YAML file. Recognized files switch to the **Mewl** language mode and use the Mewl formatter. You can also select **Mewl** from the status bar.
+Install the VSIX and open a Mewl YAML file. Files ending in `.mewl` open in **Mewl** language mode and use the Mewl formatter. Rename older files, such as `application.yaml`, to `application.mewl` to enable editor support. The file contents still use YAML syntax.
 
 With Mewl CLI 0.7 or later installed, click the refresh icon in the Mewl editor toolbar to install dependencies and check the YAML. Unresolved dependencies offer an **Install Mewl dependencies** Quick Fix. Use **Ctrl+Space** for completions or hover and choose **View model docs** to inspect the cached model. See the [extension setup guide](vscode/README.md).
 

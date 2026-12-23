@@ -3,7 +3,7 @@
   "displayName": "Mewl",
   "publisher": "sravan-nerella",
   "description": "Mewl language support, connector-aware editing, and YAML formatting.",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -13,7 +13,6 @@
     "Linters"
   ],
   "activationEvents": [
-    "onLanguage:yaml",
     "onLanguage:mewl"
   ],
   "main": "./extension.js",
@@ -46,12 +45,6 @@
           "default": "mewl",
           "scope": "resource",
           "description": "Path to the Mewl executable, or its name on PATH."
-        },
-        "mewl.autoLanguageMode": {
-          "type": "boolean",
-          "default": true,
-          "scope": "resource",
-          "description": "Switch recognized Mewl YAML files to the Mewl language mode."
         }
       }
     },
@@ -62,9 +55,7 @@
           "Mewl"
         ],
         "extensions": [
-          ".mewl",
-          ".mewl.yaml",
-          ".mewl.yml"
+          ".mewl"
         ],
         "configuration": "./language-configuration.json",
         "icon": {

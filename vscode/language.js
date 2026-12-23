@@ -1,18 +1,12 @@
 const { isDeepStrictEqual } = require("node:util");
 const { parseDocument } = require("yaml");
 
-function documentKind(source, languageId) {
+function documentKind(source) {
   const text = source.replace(/^\uFEFF/, "");
   if (/^format\s*:\s*['"]?(?:mewl|rusty|mulec)-roundtrip-v1['"]?\s*(?:#.*)?$/m.test(text)) {
     return "snapshot";
   }
-  if (languageId === "mewl") {
-    return "application";
-  }
-  const hasLayout = /^(?:files|flows|configs)\s*:/m.test(text);
-  const hasVersion = /^format_version\s*:/m.test(text);
-  const hasCoordinates = ["name", "group", "version"].every(key => new RegExp(`^${key}\\s*:`, "m").test(text));
-  return hasLayout && (hasVersion || hasCoordinates) ? "application" : undefined;
+  return "application";
 }
 
 function formatYaml(source, eol) {

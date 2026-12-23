@@ -6,16 +6,16 @@ const { isMap, isPair, parseDocument, visit } = require("yaml");
 
 const { documentKind, formatYaml } = require("./language");
 
-const muleDocuments = ["yaml", "mewl"].map(language => ({ language, scheme: "file" }));
+const mewlDocuments = { language: "mewl", scheme: "file" };
 
 function isApplication(document) {
-  return document.uri.scheme === "file" && ["yaml", "mewl"].includes(document.languageId) &&
-    documentKind(document.getText(), document.languageId) === "application";
+  return document.uri.scheme === "file" && document.languageId === "mewl" &&
+    documentKind(document.getText()) === "application";
 }
 
 function formatDocument(document, _options, token) {
   const source = document.getText();
-  if (token.isCancellationRequested || !documentKind(source, document.languageId)) {
+  if (token.isCancellationRequested) {
     return [];
   }
   const eol = document.eol === vscode.EndOfLine.CRLF ? "\r\n" : "\n";
@@ -80,7 +80,6 @@ function readModel(document, token) {
 function activate(context) {
   const diagnostics = vscode.languages.createDiagnosticCollection("mewl");
   const pending = new Map();
-  const switching = new Set();
   const output = vscode.window.createOutputChannel("Mewl");
   const modelDocuments = new Map();
 
@@ -94,17 +93,6 @@ function activate(context) {
   }
 
   function schedule(document) {
-    if (document.uri.scheme === "file" && document.languageId === "yaml" &&
-        documentKind(document.getText(), "yaml") &&
-        vscode.workspace.getConfiguration("mewl", document.uri).get("autoLanguageMode", true) &&
-        !switching.has(document.uri.toString())) {
-      const key = document.uri.toString();
-      switching.add(key);
-      vscode.languages.setTextDocumentLanguage(document, "mewl")
-        .then(updated => schedule(updated), error => output.appendLine(error.message))
-        .finally(() => switching.delete(key));
-      return;
-    }
     cancel(document.uri);
     if (!isApplication(document)) {
       diagnostics.delete(document.uri);
@@ -217,7 +205,7 @@ function activate(context) {
     vscode.workspace.registerTextDocumentContentProvider("mewl-model", {
       provideTextDocumentContent: uri => modelDocuments.get(uri.toString()),
     }),
-    vscode.languages.registerCodeActionsProvider(muleDocuments, {
+    vscode.languages.registerCodeActionsProvider(mewlDocuments, {
       provideCodeActions(document, _range, context) {
         const missing = context.diagnostics.filter(item => item.source === "Mewl" && item.code === "dependency-unresolved");
         if (!missing.length) {
@@ -231,10 +219,10 @@ function activate(context) {
       },
     }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
     vscode.languages.registerDocumentFormattingEditProvider(
-      [...muleDocuments, { language: "mewl", scheme: "untitled" }],
+      [mewlDocuments, { language: "mewl", scheme: "untitled" }],
       { provideDocumentFormattingEdits: formatDocument },
     ),
-    vscode.languages.registerCompletionItemProvider(muleDocuments, {
+    vscode.languages.registerCompletionItemProvider(mewlDocuments, {
       async provideCompletionItems(document, position, token) {
         if (!isApplication(document) || token.isCancellationRequested) {
           return [];
@@ -244,7 +232,7 @@ function activate(context) {
         return model && version === document.version ? completions(document, position, model) : [];
       },
     }, ":"),
-    vscode.languages.registerHoverProvider(muleDocuments, {
+    vscode.languages.registerHoverProvider(mewlDocuments, {
       async provideHover(document, position, token) {
         if (!isApplication(document) || token.isCancellationRequested) {
           return undefined;

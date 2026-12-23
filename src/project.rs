@@ -497,7 +497,7 @@ fn export_files(directory: &Path, name: &str, yaml: Vec<u8>, files: Map<Vec<u8>>
 
 pub(super) fn reverse(project: &Path, output: &Path) -> Result<()> {
     ensure!(!output.exists(), "Output already exists: {}", output.display());
-    let name = output.file_name().and_then(|name| name.to_str()).context("Expected a YAML output filename")?;
+    let name = output.file_name().and_then(|name| name.to_str()).context("Expected an output filename")?;
     let assets = super::portable::DEFAULT_DIRECTORY;
     let files = project_files(project)?;
     let (yaml, count) = snapshot(&files)?;
@@ -515,9 +515,20 @@ pub(super) fn has_mule_xml(project: &Path) -> Result<bool> {
 pub(super) fn init(project: &Path, project_name: Option<&str>) -> Result<()> {
     let project = project.canonicalize()?;
     if !has_mule_xml(&project)? {
-        let name = "application.yaml";
+        if let Some(existing) = super::first_document(&project)? {
+            let extension = existing.extension().and_then(|ext| ext.to_str());
+            if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("mewl")) {
+                println!("Using existing {}", existing.display());
+                return Ok(());
+            }
+            if super::load::<App>(&project.join(&existing)).is_ok() {
+                println!("Using existing {}. Rename it to .mewl to enable the Mewl editor.", existing.display());
+                return Ok(());
+            }
+        }
+        let name = "application.mewl";
         if !project.join(name).exists() {
-            let starter = include_str!("../sample/application.yaml");
+            let starter = include_str!("../sample/application.mewl");
             let yaml = if let Some(project_name) = project_name {
                 let slug = project_name
                     .split(|c: char| !c.is_ascii_alphanumeric())
@@ -554,17 +565,17 @@ pub(super) fn init(project: &Path, project_name: Option<&str>) -> Result<()> {
         Ok(mut app) => {
             app.project_files_dir = Some(assets.into());
             let yaml = serde_yaml::to_string(&app)?.into_bytes();
-            let target = project.join("application.yaml");
+            let target = project.join("application.mewl");
             let name = if target.exists() && fs::read(&target)? != yaml {
-                "application.imported.yaml"
+                "application.imported.mewl"
             } else {
-                "application.yaml"
+                "application.mewl"
             };
             (name, yaml)
         }
         Err(error) => {
             eprintln!("Using the structural YAML format to preserve the project: {error:#}");
-            ("application.snapshot.yaml", snapshot(&files)?.0)
+            ("application.snapshot.mewl", snapshot(&files)?.0)
         }
     };
     export_files(&project, name, yaml, files)?;

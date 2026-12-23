@@ -4,9 +4,9 @@ Published by Sravan Nerella.
 
 ## Language mode and formatting
 
-Open `application.yaml` or another Mewl application YAML file. Recognized Mewl YAML files and files ending in `.mewl`, `.mewl.yaml`, or `.mewl.yml` use the **Mewl** language mode with YAML syntax highlighting. You can also select **Mewl** from the language picker. Set `mewl.autoLanguageMode` to `false` to keep regular YAML files in YAML mode.
+Open `application.mewl` or another file ending in `.mewl`. VS Code uses **Mewl** language mode with YAML syntax highlighting. Rename older Mewl `.yaml` or `.yml` files to `.mewl` to enable the extension.
 
-Use **Format Document** in Mewl mode or choose **Format Document With… → Mewl** in a regular YAML file. Formatting uses two-space indentation and preserves YAML values, comments, and multiline DataWeave. The formatter supports Mewl application YAML and structural YAML snapshots and runs locally in VS Code.
+Use **Format Document** in Mewl mode. Formatting uses two-space indentation and preserves YAML values, comments, and multiline DataWeave. The formatter supports Mewl application YAML and structural YAML snapshots and runs locally in VS Code.
 
 ## Connector-aware editing
 

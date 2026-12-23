@@ -966,32 +966,38 @@ fn inspect(jar: &Path, cache: &Path) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(&scan)?);
     Ok(())
 }
-fn first_yaml() -> Result<Option<PathBuf>> {
-    let mut first: Option<PathBuf> = None;
-    for entry in fs::read_dir(".")? {
+fn first_document(directory: &Path) -> Result<Option<PathBuf>> {
+    let mut first = None;
+    for entry in fs::read_dir(directory)? {
         let entry = entry?;
-        let path = PathBuf::from(entry.file_name());
-        let is_yaml = path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-            ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml")
-        });
-        if is_yaml && path.is_file() && first.as_ref().is_none_or(|current| path < *current) {
-            first = Some(path);
+        let name = PathBuf::from(entry.file_name());
+        let Some(extension) = name.extension().and_then(|ext| ext.to_str()) else {
+            continue;
+        };
+        let priority = match extension.to_ascii_lowercase().as_str() {
+            "mewl" => 0,
+            "yaml" | "yml" => 1,
+            _ => continue,
+        };
+        let candidate = (priority, name);
+        if entry.path().is_file() && first.as_ref().is_none_or(|current| candidate < *current) {
+            first = Some(candidate);
         }
     }
-    Ok(first)
+    Ok(first.map(|(_, name)| name))
 }
 
-fn yaml_input(input: Option<PathBuf>, stdin: bool) -> Result<PathBuf> {
+fn document_input(input: Option<PathBuf>, stdin: bool) -> Result<PathBuf> {
     if let Some(input) = input {
         return Ok(input);
     }
-    if let Some(input) = first_yaml()? {
+    if let Some(input) = first_document(Path::new("."))? {
         return Ok(input);
     }
     if stdin {
-        return Ok(PathBuf::from("application.yaml"));
+        return Ok(PathBuf::from("application.mewl"));
     }
-    bail!("No .yaml or .yml file found in the current directory. Provide a file path or run mewl .")
+    bail!("No .mewl, .yaml, or .yml file found in the current directory. Provide a file path or run mewl .")
 }
 
 fn prepare_input(input: Option<PathBuf>) -> Result<()> {
@@ -1002,13 +1008,13 @@ fn prepare_input(input: Option<PathBuf>) -> Result<()> {
             install(&input, false)
         };
     }
-    if let Some(input) = first_yaml()? {
+    if let Some(input) = first_document(Path::new("."))? {
         return install(&input, false);
     }
     if Path::new("pom.xml").is_file() {
         return project::prepare(Path::new("."));
     }
-    bail!("No YAML file or pom.xml found in the current directory. Provide a file path or run mewl .")
+    bail!("No .mewl, YAML, or pom.xml file found in the current directory. Provide a file path or run mewl .")
 }
 
 fn input_project(input: &Path) -> Option<PathBuf> {
@@ -1145,7 +1151,7 @@ fn main() -> Result<()> {
 
         Command::Uninstall { binary } => uninstall::run(binary),
         Command::Plan { input, output } => {
-            let input = yaml_input(input, false)?;
+            let input = document_input(input, false)?;
             let app: App = load(&input)?;
             let assets = app.assets(input_base(&input))?;
             let pom = if let Some(pom) = declared_pom(&app, &assets)? {
@@ -1161,7 +1167,7 @@ fn main() -> Result<()> {
         }
         Command::Prepare { input } => prepare_input(input),
         Command::Fetch { connector, version } => models::fetch(&connector, &version),
-        Command::Install { input, stdin } => install(&yaml_input(input, stdin)?, stdin),
+        Command::Install { input, stdin } => install(&document_input(input, stdin)?, stdin),
         Command::Model { project, stdin } => {
             #[derive(Deserialize)]
             struct EditorModel {
@@ -1186,7 +1192,7 @@ fn main() -> Result<()> {
             json,
             stdin,
         } => {
-            let input = yaml_input(input, stdin)?;
+            let input = document_input(input, stdin)?;
             let project = project.or_else(|| input_project(&input));
             lint::run(&input, project.as_deref(), json, stdin)
         }
@@ -1202,6 +1208,6 @@ fn main() -> Result<()> {
             input,
             prepared,
             output,
-        } => generate(&yaml_input(input, false)?, prepared.as_deref(), &output),
+        } => generate(&document_input(input, false)?, prepared.as_deref(), &output),
     }
 }
