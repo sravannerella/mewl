@@ -9,7 +9,7 @@ use std::{
 #[ignore = "Diagnostics fixture deferred"]
 fn live_buffer_reports_independent_registry_errors_with_paths() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let example = root.join("sample/application.mewl");
+    let example = root.join("sample/sample.mewl");
     let invalid = std::fs::read_to_string(&example)
         .unwrap()
         .replacen("name: health-implementation", "endpoint: missing-flow", 1)

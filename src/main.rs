@@ -39,6 +39,9 @@ enum Command {
         /// Repeat for each project. Format: "NAME[=PATH] with CONNECTOR[,CONNECTOR...]"
         #[arg(long = "project", value_name = "PROJECT")]
         projects: Vec<String>,
+        /// Include starter configuration files in new projects.
+        #[arg(long)]
+        with_config: bool,
         #[arg(long, default_value = ".")]
         output: PathBuf,
     },
@@ -221,77 +224,85 @@ impl Documentation {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(try_from = "NodeInput")]
+#[derive(Debug, Clone)]
 struct Node {
     component: String,
-    #[serde(default, rename = "fileName", skip_serializing_if = "Option::is_none")]
-    file_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    description: Option<String>,
-    #[serde(default, skip_serializing_if = "Documentation::is_empty")]
-    documentation: Documentation,
-    #[serde(
-        default,
-        rename = "parameters",
-        alias = "attrs",
-        skip_serializing_if = "Map::is_empty"
-    )]
-    attrs: Map<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    children: Vec<Node>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    text: Option<String>,
-}
-#[derive(Deserialize)]
-#[serde(remote = "Node", deny_unknown_fields)]
-struct ExpandedNode {
-    component: String,
-    #[serde(rename = "fileName")]
     file_name: Option<String>,
     description: Option<String>,
-    #[serde(default)]
     documentation: Documentation,
-    #[serde(default, rename = "parameters", alias = "attrs")]
     attrs: Map<String>,
-    #[serde(default)]
     children: Vec<Node>,
     text: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum NodeInput {
-    Expanded(#[serde(with = "ExpandedNode")] Node),
-    Bare(String),
-    Compact(Map<Option<Map<String>>>),
+impl Serialize for Node {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry(self.component.strip_prefix("core:").unwrap_or(&self.component), &self.attrs)?;
+        if let Some(name) = &self.file_name {
+            map.serialize_entry("fileName", name)?;
+        }
+        if let Some(description) = &self.description {
+            map.serialize_entry("description", description)?;
+        }
+        if !self.documentation.is_empty() {
+            map.serialize_entry("documentation", &self.documentation)?;
+        }
+        if !self.children.is_empty() {
+            map.serialize_entry("children", &self.children)?;
+        }
+        if let Some(text) = &self.text {
+            map.serialize_entry("text", text)?;
+        }
+        map.end()
+    }
 }
 
-impl TryFrom<NodeInput> for Node {
-    type Error = String;
+impl<'de> Deserialize<'de> for Node {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, MapAccess, Visitor};
 
-    fn try_from(value: NodeInput) -> std::result::Result<Self, Self::Error> {
-        let (component, attrs) = match value {
-            NodeInput::Expanded(node) => return Ok(node),
-            NodeInput::Bare(component) => (component, Map::new()),
-            NodeInput::Compact(entries) if entries.len() == 1 => {
-                let (component, attrs) = entries.into_iter().next().unwrap();
-                if component == "component" {
-                    return Err("The component field must name a component".into());
-                }
-                (component, attrs.unwrap_or_default())
+        struct Shorthand;
+        impl<'de> Visitor<'de> for Shorthand {
+            type Value = Node;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a shorthand component map, for example logger: { message: Hello }")
             }
-            NodeInput::Compact(_) => return Err("Expected one component per shorthand entry".into()),
-        };
-        Ok(Self {
-            component,
-            file_name: None,
-            description: None,
-            documentation: Documentation::default(),
-            attrs,
-            children: Vec::new(),
-            text: None,
-        })
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Node, A::Error> {
+                let component: String = map.next_key()?.ok_or_else(|| Error::custom("Expected a component key"))?;
+                if matches!(component.as_str(), "component" | "parameters" | "attrs" | "children" | "text" | "description" | "documentation" | "fileName") {
+                    return Err(Error::custom("Start with the component name as the key, for example logger: { message: Hello }"));
+                }
+                let mut node = Node {
+                    component,
+                    attrs: map.next_value::<Option<Map<String>>>()?.unwrap_or_default(),
+                    file_name: None,
+                    description: None,
+                    documentation: Documentation::default(),
+                    children: Vec::new(),
+                    text: None,
+                };
+                let mut seen = BTreeSet::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if !seen.insert(key.clone()) {
+                        return Err(Error::custom(format!("Duplicate component property {key}")));
+                    }
+                    match key.as_str() {
+                        "fileName" => node.file_name = map.next_value()?,
+                        "description" => node.description = map.next_value()?,
+                        "documentation" => node.documentation = map.next_value()?,
+                        "children" => node.children = map.next_value()?,
+                        "text" => node.text = map.next_value()?,
+                        _ => return Err(Error::unknown_field(&key, &["fileName", "description", "documentation", "children", "text"])),
+                    }
+                }
+                Ok(node)
+            }
+        }
+        deserializer.deserialize_map(Shorthand)
     }
 }
 
@@ -335,6 +346,9 @@ struct Handler {
 struct FlowFile {
     #[serde(rename = "fileName")]
     name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    configs: Vec<Node>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     flows: Vec<Flow>,
 }
 
@@ -725,6 +739,10 @@ impl App {
         portable::load(base, self.project_files_dir.as_deref(), &self.project_files)
     }
 
+    fn configuration_nodes(&self) -> impl Iterator<Item = &Node> {
+        self.configs.components().iter().chain(self.files.iter().flat_map(|file| &file.configs))
+    }
+
     fn resource_names(&self) -> BTreeSet<&str> {
         fn collect<'a>(node: &'a Node, names: &mut BTreeSet<&'a str>) {
             if let Some((_, resource)) = node.file_resource() {
@@ -736,7 +754,7 @@ impl App {
         }
 
         let mut names = self.resources.iter().chain(&self.properties).map(String::as_str).collect();
-        for node in self.configs.components() {
+        for node in self.configuration_nodes() {
             collect(node, &mut names);
         }
         for flow in self.flow_files().flat_map(|(_, flows)| flows) {
@@ -789,11 +807,8 @@ fn render_application(a: &App, r: &Registry, mut files: Map<Vec<u8>>) -> Result<
         }
     }
     let mut config_names = BTreeSet::new();
-    for c in a.configs.components() {
-        if c.component == "core:configuration-properties" {
-            continue;
-        }
-        let name = c.attrs.get("name").context("Config needs name")?;
+    for c in a.configuration_nodes() {
+        let Some(name) = c.attrs.get("name") else { continue };
         xml_name(name)?;
         ensure!(
             config_names.insert(name.clone()),
@@ -805,15 +820,14 @@ fn render_application(a: &App, r: &Registry, mut files: Map<Vec<u8>>) -> Result<
         let (body, modules) = configs.entry(a.configs.file_name(config).into()).or_default();
         body.push_str(&node_xml(config, modules)?);
     }
-    for (name, (body, modules)) in configs {
-        files.insert(
-            format!("src/main/mule/{name}"),
-            doc(&body, &modules, r)?.into_bytes(),
-        );
+    for file in &a.files {
+        for config in &file.configs {
+            let (body, modules) = configs.entry(file.name.clone()).or_default();
+            body.push_str(&node_xml(config, modules)?);
+        }
     }
     for (name, flows) in a.flow_files() {
-        let mut used = BTreeSet::new();
-        let mut body = String::new();
+        let (mut body, mut used) = configs.remove(name).unwrap_or_default();
         for f in flows {
             let tag = if f.kind == FlowKind::Subflow {
                 "sub-flow"
@@ -860,6 +874,9 @@ fn render_application(a: &App, r: &Registry, mut files: Map<Vec<u8>>) -> Result<
             format!("src/main/mule/{name}"),
             doc(&body, &used, r)?.into_bytes(),
         );
+    }
+    for (name, (body, modules)) in configs {
+        files.insert(format!("src/main/mule/{name}"), doc(&body, &modules, r)?.into_bytes());
     }
     for (name, bytes) in &files {
         if project::mule_xml(name) {
@@ -1205,7 +1222,7 @@ fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> 
     app.require_pinned_dependencies()?;
     match project {
         Some(project) if project::has_mule_xml(&project)? => {
-            let registry = models::registry(source)?;
+            let registry = project::import_registry(&project)?;
             let references = project::references(&project, &app, &registry)?;
             lint::check(&mut app, &registry, Some(&references))?;
             let files = render_application(&app, &registry, Map::new())?;
@@ -1276,12 +1293,12 @@ fn install(input: &Path, stdin: bool) -> Result<()> {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Init { name, projects, output } => {
+        Command::Init { name, projects, with_config, output } => {
             if projects.is_empty() {
                 fs::create_dir_all(&output)?;
-                project::init(&output, name.as_deref())
+                project::init(&output, name.as_deref(), with_config)
             } else {
-                batch::init(&projects, &output)
+                batch::init(&projects, &output, with_config)
             }
         }
 

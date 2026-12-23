@@ -184,6 +184,11 @@ fn builtins() -> Registry {
         allows_text: false,
     };
     let mut core = core_catalog().components.clone();
+    for name in ["configuration", "global-property", "notifications", "error-handler"] {
+        if let Some(component) = core.get_mut(name) {
+            component.role = Role::Config;
+        }
+    }
     core.get_mut("logger").expect("Mule core logger").parameters.insert(
         "level".into(),
         super::Parameter {
@@ -286,17 +291,35 @@ fn builtins() -> Registry {
                     Map::from([
                         (
                             "transform".into(),
-                            rule(Role::Processor, &[], &[], &["ee:message"]),
+                            rule(Role::Processor, &[], &[], &["ee:message", "ee:variables"]),
                         ),
                         (
                             "message".into(),
-                            rule(Role::Child, &[], &[], &["ee:set-payload"]),
+                            rule(Role::Child, &[], &[], &["ee:set-payload", "ee:set-attributes"]),
                         ),
                         (
                             "set-payload".into(),
                             Rule {
                                 allows_text: true,
                                 ..rule(Role::Child, &[], &["resource"], &[])
+                            },
+                        ),
+                        (
+                            "set-attributes".into(),
+                            Rule {
+                                allows_text: true,
+                                ..rule(Role::Child, &[], &["resource"], &[])
+                            },
+                        ),
+                        (
+                            "variables".into(),
+                            rule(Role::Child, &[], &[], &["ee:set-variable"]),
+                        ),
+                        (
+                            "set-variable".into(),
+                            Rule {
+                                allows_text: true,
+                                ..rule(Role::Child, &["variableName"], &["resource"], &[])
                             },
                         ),
                     ]),
@@ -307,7 +330,6 @@ fn builtins() -> Registry {
 }
 
 pub(super) fn registry(project: Option<&Path>) -> Result<Registry> {
-    let mut registry = builtins();
     let db = database(&home()?)?;
     let keys = match project {
         Some(project) => super::project::prepared_models(project)?,
@@ -326,8 +348,17 @@ pub(super) fn registry(project: Option<&Path>) -> Result<Registry> {
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         }
     };
+    registry_from_keys(&db, keys)
+}
+
+pub(super) fn resolved_registry(keys: Vec<ModelKey>) -> Result<Registry> {
+    registry_from_keys(&database(&home()?)?, keys)
+}
+
+fn registry_from_keys(db: &Connection, keys: Vec<ModelKey>) -> Result<Registry> {
+    let mut registry = builtins();
     for key in keys {
-        let (prefix, module) = cached(&db, &key)?.with_context(|| {
+        let (prefix, module) = cached(db, &key)?.with_context(|| {
             format!(
                 "Missing model for {}:{}:{}. Run mewl install again.",
                 key.group, key.artifact, key.version
@@ -347,7 +378,7 @@ pub(super) fn registry_for_dependencies(
     dependencies: &[super::DeclaredDependency],
 ) -> Result<Registry> {
     let mut registry = match registry(project) {
-        Err(_) if project.is_some() && !dependencies.is_empty() => registry(None)?,
+        Err(_) if project.is_some() => registry(None)?,
         result => result?,
     };
     if dependencies.is_empty() {

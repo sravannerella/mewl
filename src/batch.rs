@@ -113,7 +113,7 @@ fn parse_projects(arguments: &[String], root: &Path, initializing: bool) -> Resu
     Ok(projects)
 }
 
-pub(super) fn init(arguments: &[String], root: &Path) -> Result<()> {
+pub(super) fn init(arguments: &[String], root: &Path, with_config: bool) -> Result<()> {
     let mut starters = Vec::new();
     for Project {
         name,
@@ -126,8 +126,13 @@ pub(super) fn init(arguments: &[String], root: &Path) -> Result<()> {
         );
         let mut app: App = serde_yaml::from_str(&starter)?;
         app.dependencies = dependencies;
+        let mut files = Map::new();
+        if with_config {
+            project::add_starter_config(&mut app, &mut files)?;
+        }
+        let filename = format!("{name}.mewl");
         let yaml = serde_yaml::to_string(&app)?.into_bytes();
-        let input = directory.join("application.mewl");
+        let input = directory.join(&filename);
         if input.is_file() && fs::read(&input)? == yaml {
             continue;
         }
@@ -140,11 +145,12 @@ pub(super) fn init(arguments: &[String], root: &Path) -> Result<()> {
             name,
             directory.display()
         );
-        starters.push((directory, yaml));
+        files.insert(filename.clone(), yaml);
+        starters.push((directory, filename, files));
     }
-    for (directory, yaml) in starters {
-        project::write_generated(&directory, Map::from([("application.mewl".into(), yaml)]))?;
-        println!("Created {}", directory.join("application.mewl").display());
+    for (directory, filename, files) in starters {
+        project::write_generated(&directory, files)?;
+        println!("Created {}", directory.join(filename).display());
     }
     Ok(())
 }

@@ -523,68 +523,82 @@ pub(super) fn starter_slug(project_name: &str) -> Result<String> {
     Ok(slug)
 }
 
-pub(super) fn init(project: &Path, project_name: Option<&str>) -> Result<()> {
-    let project = project.canonicalize()?;
-    if !has_mule_xml(&project)? {
-        if let Some(existing) = super::first_document(&project)? {
-            let extension = existing.extension().and_then(|ext| ext.to_str());
-            if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("mewl")) {
-                println!("Using existing {}", existing.display());
-                return Ok(());
-            }
-            if super::load::<App>(&project.join(&existing)).is_ok() {
-                println!("Using existing {}. Rename it to .mewl to enable the Mewl editor.", existing.display());
-                return Ok(());
-            }
-        }
-        let name = "application.mewl";
-        if !project.join(name).exists() {
-            let starter = include_str!("../sample/application.mewl");
-            let yaml = if let Some(project_name) = project_name {
-                let slug = starter_slug(project_name)?;
-                starter.replace("name: sample\n", &format!("name: {slug}\n"))
-                    .replace("fileName: application.xml", &format!("fileName: {slug}.xml"))
-            } else {
-                starter.to_owned()
-            };
-            write_into(&project, Map::from([
-                (name.into(), yaml.into_bytes()),
-                ("resources/dw/health-check.dwl".into(), include_bytes!("../sample/resources/dw/health-check.dwl").to_vec()),
-            ]))?;
-            println!("Created {name}");
-        }
-        println!("Run mewl generate {name} to create the Mule project.");
-        return Ok(());
+pub(super) fn import_registry(project: &Path) -> Result<Registry> {
+    if let Ok(registry) = super::models::registry(Some(project)) {
+        return Ok(registry);
     }
+    let pom = project.join("pom.xml");
+    let before = file_hash(&pom)?;
+    let workspace = tempfile::tempdir_in(super::models::home()?)?;
+    super::models::resolve_dependencies(project, workspace.path())?;
+    let keys = super::models::cache_dependencies(workspace.path(), None)?;
+    ensure!(file_hash(&pom)? == before, "POM changed while loading connector models");
+    super::models::resolved_registry(keys)
+}
 
-    if !project.join("pom.xml").is_file() {
-        println!("Add a pom.xml to export the existing Mule XML.");
-        return Ok(());
-    }
-
-    prepare(&project)?;
-    let files = project_files(&project)?;
-    let registry = super::models::registry(Some(&project))?;
-    let assets = super::portable::DEFAULT_DIRECTORY;
-    let (name, yaml) = match super::import::application(&project, &files, &registry) {
-        Ok(mut app) => {
-            app.project_files_dir = Some(assets.into());
-            let yaml = serde_yaml::to_string(&app)?.into_bytes();
-            let target = project.join("application.mewl");
-            let name = if target.exists() && fs::read(&target)? != yaml {
-                "application.imported.mewl"
-            } else {
-                "application.mewl"
-            };
-            (name, yaml)
-        }
-        Err(error) => {
-            eprintln!("Using the structural YAML format to preserve the project: {error:#}");
-            ("application.snapshot.mewl", snapshot(&files)?.0)
-        }
+pub(super) fn add_starter_config(app: &mut App, files: &mut Map<Vec<u8>>) -> Result<()> {
+    let super::Configs::Grouped(configs) = &mut app.configs else {
+        bail!("Expected grouped starter configuration");
     };
-    export_files(&project, name, yaml, files)?;
-    println!("Exported Mule YAML to {name} and project assets to {assets}");
+    configs.components.push(serde_yaml::from_str("configuration-properties: { file: config/common.yaml }")?);
+    files.insert("resources/config/common.yaml".into(), b"application:\n  environment: local\n".to_vec());
+    Ok(())
+}
+
+pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool) -> Result<()> {
+    let project = project.canonicalize()?;
+    if let Some(existing) = super::first_document(&project)? {
+        let extension = existing.extension().and_then(|ext| ext.to_str());
+        if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("mewl")) {
+            println!("Using existing {}", existing.display());
+            return Ok(());
+        }
+        if super::load::<App>(&project.join(&existing)).is_ok() {
+            println!("Using existing {}. Rename it to .mewl to enable the Mewl editor.", existing.display());
+            return Ok(());
+        }
+    }
+
+    if has_mule_xml(&project)? {
+        ensure!(project.join("pom.xml").is_file(), "Add a pom.xml to export the existing Mule XML.");
+        let registry = import_registry(&project)?;
+        let mut paths = Vec::new();
+        regular_files(&project.join("src/main/mule"), &mut paths)?;
+        let mut files = Map::from([("pom.xml".into(), fs::read(project.join("pom.xml"))?)]);
+        for path in paths {
+            if path.extension().is_some_and(|ext| ext == "xml") {
+                files.insert(relative(&project, &path)?, fs::read(&path)?);
+            }
+        }
+        let app = super::import::application(&files, &registry)
+            .context("Could not import this Mule project into shorthand")?;
+        super::xml_name(&app.name).context("Invalid Maven artifactId for the .mewl filename")?;
+        let filename = format!("{}.mewl", app.name);
+        write_into(&project, Map::from([(filename.clone(), serde_yaml::to_string(&app)?.into_bytes())]))?;
+        println!("Created {filename}");
+        return Ok(());
+    }
+
+    ensure!(!project.join("pom.xml").exists(), "No Mule XML found in the existing Maven project.");
+    let mut app: App = serde_yaml::from_str(include_str!("../sample/sample.mewl"))?;
+    let slug = project_name.map(starter_slug).transpose()?
+        .or_else(|| project.file_name().and_then(|name| name.to_str()).and_then(|name| starter_slug(name).ok()))
+        .unwrap_or_else(|| app.name.clone());
+    app.name = slug.clone();
+    app.files[0].name = format!("{slug}.xml");
+    app.files[0].flows[0].name = slug;
+    let mut files = Map::from([(
+        "resources/dw/health-check.dwl".into(),
+        include_bytes!("../sample/resources/dw/health-check.dwl").to_vec(),
+    )]);
+    if with_config {
+        add_starter_config(&mut app, &mut files)?;
+    }
+    let filename = format!("{}.mewl", app.name);
+    files.insert(filename.clone(), serde_yaml::to_string(&app)?.into_bytes());
+    write_into(&project, files)?;
+    println!("Created {filename}");
+    println!("Run mewl generate {filename} to create the Mule project.");
     Ok(())
 }
 

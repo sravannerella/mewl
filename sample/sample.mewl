@@ -9,26 +9,18 @@ dependencies:
 configs:
   fileName: global.xml
   components:
-    - component: http:listener-config
+    - http:listener-config: { name: health-http }
       description: Serve the health endpoint on port 8081.
-      parameters:
-        name: health-http
       children:
-        - component: http:listener-connection
-          parameters:
-            host: localhost
-            port: "8081"
+        - http:listener-connection: { host: localhost, port: "8081" }
 
 files:
-  - fileName: application.xml
+  - fileName: sample.xml
     flows:
       - name: sample
         description: Receive health check requests.
         source:
-          component: http:listener
-          parameters:
-            config-ref: health-http
-            path: /health
+          http:listener: { config-ref: health-http, path: /health }
         steps:
           - flow-ref: { name: health-implementation }
 
@@ -37,10 +29,8 @@ files:
       - name: health-implementation
         description: Return the application's health status.
         steps:
-          - component: ee:transform
+          - ee:transform: {}
             children:
-              - component: ee:message
+              - ee:message: {}
                 children:
-                  - component: ee:set-payload
-                    parameters:
-                      resource: dw/health-check.dwl
+                  - ee:set-payload: { resource: dw/health-check.dwl }

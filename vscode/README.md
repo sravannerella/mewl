@@ -4,7 +4,7 @@ Published by Sravan Nerella.
 
 ## Language mode and formatting
 
-Open `application.mewl` or another file ending in `.mewl`. VS Code uses **Mewl** language mode with YAML syntax highlighting. Rename older Mewl `.yaml` or `.yml` files to `.mewl` to enable the extension.
+Open a project-named file such as `order-api.mewl`. VS Code uses **Mewl** language mode with YAML syntax highlighting. Rename older Mewl `.yaml` or `.yml` files to `.mewl` to enable the extension.
 
 Use **Format Document** in Mewl mode. Formatting uses two-space indentation and preserves YAML values, comments, and multiline DataWeave. The formatter supports Mewl application YAML and structural YAML snapshots and runs locally in VS Code.
 
@@ -16,7 +16,7 @@ Click the refresh icon in the Mewl editor toolbar or run **Mewl: Install Depende
 
 Hover over a pinned dependency and choose **Remember By** to save a nickname. For an unknown nickname, choose **Resolve connector reference** and enter its pinned Maven coordinate. The extension asks whether to remember the nickname for future projects.
 
-Use **Ctrl+Space** for compact component names, keys inside inline parameter maps, and nested child attributes. Accept a template with **Enter** to insert required fields as editable placeholders. Optional fields and allowed values are available through completion.
+Use **Ctrl+Space** for root properties, component names, shorthand parameters, and nested children. Inside a Transform, add `children` to choose its message or variable outputs. Accept a template with **Enter** to insert required fields as editable placeholders. Optional fields and allowed values are available through completion.
 
 For inline TLS, add `tls:context` under the HTTP connection's `children`. Press **Ctrl+Space** within its `parameters` to see supported settings, or within its `children` to add stores. The HTTP parameter `tlsContext` takes a named TLS context reference.
 

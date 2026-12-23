@@ -24,14 +24,15 @@ Run these commands from your Mule project directory. For `plan`, `prepare`, `ins
 | Step | Command | Result |
 | --- | --- | --- |
 | Start or import | `mewl .` | Creates starter YAML and its DataWeave file, or exports an existing Mule project. |
-| Start a named project | `mewl . --name "Greeting API"` | Sets the project name and uses `greeting-api.xml` for the main flow file. |
+| Start a named project | `mewl . --name order-api` | Creates `order-api.mewl` with an `order-api.xml` flow file. |
+| Include starter configuration | `mewl . --name order-api --with-config` | Adds `resources/config/common.yaml` and references it from `global.xml`. |
 | Write a Maven POM | `mewl plan` | Creates the POM from the YAML. |
 | Install dependencies | `mewl install` | Resolves Maven dependencies, caches connector models, and prints the database path. |
 | Prepare an existing project | `mewl prepare` | Uses the YAML when available, or prepares the current POM. |
 | Validate YAML | `mewl validate` | Checks the YAML against installed models. Add `--json` for machine-readable diagnostics. |
 | Generate Mule files | `mewl generate` | Creates the Mule project or updates the selected XML in an existing project. |
 
-In a new directory, run `mewl .`, `mewl install`, and `mewl generate application.mewl`. The starter serves `GET /health` on port 8081. Set `MEWL_HOME` to choose the connector cache directory.
+In a new directory, run `mewl .`, `mewl install`, and `mewl generate`. The starter uses the directory name unless you pass `--name` and serves `GET /health` on port 8081. Set `MEWL_HOME` to choose the connector cache directory.
 
 ## Start several projects
 
@@ -58,9 +59,9 @@ mewl generate --output projects \
   --project db-sapi=backend/db-sapi
 ```
 
-Init creates an editable `application.mewl` with a starter flow in each directory. Generate uses those files and writes a separate POM and Mule XML for each project. The default directory is the project name under `--output`. Use `name=path` to choose another directory. Named single-project init also accepts `--projectName` as an alias for `--name`.
+Init creates an editable `<project-name>.mewl` with a starter flow in each directory. Generate uses those files and writes a separate POM and Mule XML for each project. The default directory is the project name under `--output`. Use `name=path` to choose another directory. Named single-project init also accepts `--projectName` as an alias for `--name`.
 
-Unknown names stay in `dependencies` and are underlined in VS Code. Use **Resolve connector reference** to enter the Maven coordinate. VS Code then asks whether to remember the nickname. From a terminal, replace the entry in `application.mewl` and optionally save the nickname. Run `remember` again with the same nickname to update its coordinate.
+Unknown names stay in `dependencies` and are underlined in VS Code. Use **Resolve connector reference** to enter the Maven coordinate. VS Code then asks whether to remember the nickname. From a terminal, replace the entry in your `.mewl` file and optionally save the nickname. Run `remember` again with the same nickname to update its coordinate.
 
 ```sh
 mewl nicknames
@@ -82,19 +83,14 @@ dependencies:
 configs:
   fileName: global.xml
   components:
-    - component: http:listener-config
-      parameters:
-        name: health-http
+    - http:listener-config: { name: health-http }
       children:
-        - component: http:listener-connection
-          parameters:
-            host: localhost
-            port: "8081"
+        - http:listener-connection: { host: localhost, port: "8081" }
 ```
 
 All config components go in one file under `src/main/mule`. Set `configs.fileName` once or omit it to use `global.xml`.
 
-Use `files` to group flows by their output path relative to `src/main/mule`. See the [sample YAML](sample/application.mewl).
+Use `files` to group flows by their output path relative to `src/main/mule`. See the [sample YAML](sample/sample.mewl).
 
 ```yaml
 files:
@@ -107,7 +103,15 @@ files:
 
 Mule Core components support short names such as `logger` and `flow-ref`. Use qualified names such as `http:listener` and `vm:listener` for connector components. When a bare connector name has one match, VS Code offers a Quick Fix. When several match, validation lists the qualified choices.
 
-Use `- component: logger` for the expanded form, or `- logger: { message: Hello }` for shorthand. A component with no parameters can be written as `- logger`. Qualified names such as `core:logger` still work in either form.
+Use the component name as the key and its parameters as the value. Write `logger: {}` for a component without parameters. Put `children`, `description`, `documentation`, and `text` beside the component key. Update older `component` and `parameters` entries to this form before validating.
+
+```yaml
+- ee:transform: {}
+  children:
+    - ee:message: {}
+      children:
+        - ee:set-payload: { resource: dw/health-check.dwl }
+```
 
 A flow can omit `source`. Use `kind: subflow` for a Mule subflow. Add an optional `description` to a flow, component, or error handler to emit `doc:description`.
 
@@ -115,13 +119,9 @@ Put resource files under `resources/` and reference them directly from component
 
 ## Import an existing project
 
-Run `mewl .` from the directory with `pom.xml` and `src/main/mule`. Maven resolves the POM’s connector versions and Mewl exports supported XML to `application.mewl`. If that filename contains different YAML, Mewl writes `application.imported.mewl`.
+Run `mewl .` beside the existing `pom.xml` and `src/main/mule`. Mewl uses the Maven artifact ID to name the file and writes only `<project-name>.mewl`. Existing Mewl documents are reused as-is. Unsupported XML produces an error before a file is written. Configurations within an existing XML file are represented by that file's `configs` list.
 
-After editing the export, run `mewl generate application.mewl` in the same project. Each filename in `files` or `configs` replaces its corresponding Mule XML file. In-place generation leaves unlisted files alone. When changing a filename for an existing config, move its XML file to the new path before generating. To write a separate project, use `mewl generate application.mewl --prepared . --output regenerated`.
-
-Exports list resolved connector versions and store the original `pom.xml` and project assets in the project-local `.mewl/` folder by default. Set `project_files_dir` in the YAML to use a different folder. Keep the YAML and that folder together to regenerate elsewhere. Edit the POM to change Maven dependencies for an imported project. Maven still needs access to any private repositories or external parent POMs.
-
-For XML beyond the flow DSL, Mewl exports `application.snapshot.mewl` and its sibling asset folder. Edit the snapshot and run `mewl generate application.snapshot.mewl` to update selected XML or rebuild the project.
+After editing the export, run `mewl generate` in the same project. Each listed XML file is updated in place. Run `mewl reverse . --output backup.mewl` to explicitly create a structural snapshot and its `.mewl/` assets for round-trip export.
 
 ## VS Code
 

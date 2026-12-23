@@ -345,6 +345,10 @@ function activate(context) {
         if (!isApplication(document) || token.isCancellationRequested) {
           return [];
         }
+        const root = rootCompletionItems(document, position);
+        if (root) {
+          return root;
+        }
         const version = document.version;
         const model = await readModel(document, token);
         return model && version === document.version ? completions(document, position, model) : [];
@@ -415,13 +419,11 @@ function componentRule(model, id, parent, role) {
 }
 
 function componentShape(map) {
-  const component = map.get("component", true);
-  if (typeof component?.value === "string") {
-    return { component, parameters: map.get("parameters", true) ?? map.get("attrs", true) };
-  }
-  const compact = map.items.length === 1 && map.items[0];
-  return typeof compact?.key?.value === "string"
-    ? { component: compact.key, parameters: compact.value }
+  const first = map.items[0];
+  const key = first?.key?.value;
+  return typeof key === "string" && !["component", "parameters", "attrs", "children", "text",
+    "description", "documentation", "fileName"].includes(key)
+    ? { component: first.key, parameters: first.value }
     : {};
 }
 
@@ -484,17 +486,6 @@ function hoveredField(document, position) {
   const containsCursor = node => node?.range && offset >= node.range[0] && offset < node.range[1];
   let field;
   visit(yaml, {
-    Scalar(_key, scalar, parents) {
-      const role = roles[componentSection(parents)];
-      if (role && isComponentPosition(parents) && typeof scalar.value === "string" && containsCursor(scalar)) {
-        field = {
-          component: scalar.value,
-          role,
-          ancestors: ancestorComponents(parents),
-          range: scalar.range,
-        };
-      }
-    },
     Map(_key, map, parents) {
       if (!isComponentPosition(parents)) {
         return;
@@ -589,45 +580,64 @@ function completionItem(label, kind, position, replacement, detail, documentatio
   return item;
 }
 
-function childCompletion(name, parent, model, position, replacement, line, context = {}) {
-  const short = name.slice(name.indexOf(":") + 1);
-  const spelling = !replacement.includes(":") && componentId(model, short, parent, "child") === name ? short : name;
-  const item = completionItem(spelling, vscode.CompletionItemKind.Class, position, replacement, name);
-  const rule = componentRule(model, name, parent);
-  const prefix = context.bare ? `${line.endsWith("-") ? " " : ""}component: ` : "";
-  if (context.bare && replacement) {
-    item.filterText = prefix + spelling;
-  }
-  if (!rule || context.trailingText) {
-    item.insertText = prefix + spelling;
-    return item;
-  }
+const rootFields = {
+  format_version: "Mewl document format version",
+  name: "Project artifact ID",
+  group: "Maven group ID",
+  version: "Project version",
+  dependencies: "Pinned connector dependencies",
+  configs: "Global configurations",
+  files: "Mule XML files and their flows",
+  flows: "Flows in application.xml",
+  resources: "Additional resource files",
+  properties: "Additional property files",
+  project_files_dir: "Directory with project assets",
+  project_files: "Embedded project assets",
+};
 
-  const indentation = /^\s*-/.test(line) ? "  " : "";
-  const snippet = new vscode.SnippetString().appendText(prefix + spelling);
-  appendChildFields(snippet, rule, model, indentation, context.map, new Set([name]));
-  item.insertText = snippet;
-  return item;
+function rootCompletionItems(document, position) {
+  const line = document.lineAt(position.line).text;
+  const prefix = line.slice(0, position.character);
+  if (!/^[\w]*$/.test(prefix) || line.slice(position.character).trim()) {
+    return undefined;
+  }
+  const root = parseDocument(document.getText()).contents;
+  const fields = Object.entries(rootFields).filter(([key]) => !isMap(root) || !root.has(key));
+  return fields.map(([key, detail]) => {
+    const item = completionItem(key, vscode.CompletionItemKind.Property, position, prefix, detail);
+    item.insertText = `${key}: `;
+    return item;
+  });
 }
 
-function appendChildFields(snippet, rule, model, indentation, map, stack) {
-  if (!map?.has("parameters") && !map?.has("attrs") && rule.required.length) {
-    snippet.appendText(`\n${indentation}parameters:`);
-    for (const field of rule.required) {
-      snippet.appendText(`\n${indentation}  ${field}: `);
-      appendParameterValue(snippet, rule, field);
-    }
+function appendShorthand(snippet, spelling, rule, model, indentation, stack, tabstop = false) {
+  const required = rule?.required ?? [];
+  snippet.appendText(`${spelling}: {`);
+  for (const [index, field] of required.entries()) {
+    snippet.appendText(`${index ? ", " : " "}${field}: `);
+    appendParameterValue(snippet, rule, field);
   }
-  if (map?.has("children") || !rule.required_children?.length) {
+  if (required.length) {
+    snippet.appendText(" ");
+  } else if (tabstop && rule?.optional.length && !rule.required_children?.length) {
+    snippet.appendTabstop(0);
+  }
+  snippet.appendText("}");
+  if (!rule?.required_children?.length) {
+    if (tabstop && !required.length && !rule?.optional.length && (rule?.children?.length || rule?.allows_text)) {
+      snippet.appendText(`\n${indentation}`).appendTabstop(0);
+    }
     return;
   }
   snippet.appendText(`\n${indentation}children:`);
   for (const child of rule.required_children) {
-    snippet.appendText(`\n${indentation}  - component: ${child}`);
-    const nested = !stack.has(child) && componentRule(model, child, rule);
+    const nested = stack.has(child) ? undefined : componentRule(model, child, rule);
+    snippet.appendText(`\n${indentation}  - `);
     if (nested) {
       stack.add(child);
-      appendChildFields(snippet, nested, model, indentation + "    ", undefined, stack);
+    }
+    appendShorthand(snippet, child, nested, model, indentation + "    ", stack);
+    if (nested) {
       stack.delete(child);
     }
   }
@@ -647,31 +657,24 @@ function roleComponents(model, role) {
       .map(([name]) => `${prefix}:${name}`));
 }
 
-function compactComponentItems(model, parent, role, position, prefix, line, inlineSource = false) {
+function compactComponentItems(model, { parent, role, prefix, inlineSource, addDash }, position, line) {
   const names = parent ? parent.children : roleComponents(model, role);
   return names.map(name => {
     const short = name.slice(name.indexOf(":") + 1);
     const spelling = !prefix.includes(":") && componentId(model, short, parent, role) === name ? short : name;
     const item = completionItem(spelling, vscode.CompletionItemKind.Class, position, prefix, name);
     const rule = componentRule(model, name, parent, role);
-    const spacing = /^\s*-$/.test(line) || (inlineSource && !prefix && line.endsWith(":")) ? " " : "";
-    const snippet = new vscode.SnippetString().appendText(spacing);
-    if (rule?.required_children?.length) {
-      const indentation = inlineSource ? "  " : /^\s*-/.test(line) ? "  " : "";
-      snippet.appendText(`${inlineSource ? "\n  " : ""}component: ${spelling}`);
-      appendChildFields(snippet, rule, model, indentation, undefined, new Set([name]));
-    } else {
-      snippet.appendText(`${inlineSource ? "{ " : ""}${spelling}: {`);
-      for (const [index, field] of (rule?.required ?? []).entries()) {
-        snippet.appendText(`${index ? ", " : " "}${field}: `);
-        appendParameterValue(snippet, rule, field);
-      }
-      if (rule?.required.length) {
-        snippet.appendText(" ");
-      } else {
-        snippet.appendTabstop(0);
-      }
-      snippet.appendText(inlineSource ? "} }" : "}");
+    const nested = !!rule?.required_children?.length;
+    const sourceBlock = inlineSource && nested;
+    const flowSource = inlineSource && !nested;
+    const spacing = /^\s*-$/.test(line) || (flowSource && !prefix && line.endsWith(":")) ? " " : "";
+    const snippet = new vscode.SnippetString().appendText(
+      spacing + (sourceBlock ? "\n  " : flowSource ? "{ " : addDash ? "- " : ""),
+    );
+    const indentation = sourceBlock || addDash || /^\s*-/.test(line) ? "  " : "";
+    appendShorthand(snippet, spelling, rule, model, indentation, new Set([name]), true);
+    if (flowSource) {
+      snippet.appendText(" }");
     }
     item.insertText = snippet;
     return item;
@@ -728,100 +731,83 @@ function completions(document, position, model) {
   const cursor = document.offsetAt(position);
   const fullLine = document.lineAt(position.line).text;
   const line = fullLine.slice(0, position.character);
+  const fragment = line.trim();
   const trailingText = fullLine.slice(position.character).trim();
   const indent = line.match(/^\s*/)[0].length;
-  const activeField = line.trim().match(/^(?:-\s*)?([\w.-]+):\s*(.*)$/);
-  const bareEntry = line.match(/^\s*-\s*((?:comp\w*)?)$/);
-  const compactEntry = line.match(/^\s*-\s*([\w.:-]*)$/);
-  let childList;
-  let compactList;
-  let compactContext;
-  let context;
+  const entry = line.match(/^\s*-\s*([\w.:-]*)$/);
+  let componentContext;
+  let attributeContext;
+  let metadataContext;
   visit(yaml, {
     Pair(_key, pair, parents) {
       const section = pair.key?.value;
       const role = roles[section];
-      if (!role) {
+      if (!role || !pair.key?.range || trailingText) {
         return;
       }
-      if (compactEntry && isSeq(pair.value) && pair.value.range) {
-        const [start, , end] = pair.value.range;
-        if (indent === document.positionAt(start).character && cursor >= start &&
-            (cursor <= end || !source.slice(end, cursor - line.trim().length).trim())) {
-          const parent = section === "children" && parentRule(model, ancestorComponents(parents));
-          if (parent && bareEntry) {
-            childList = parent;
-          } else if ((section === "steps" || section === "children") && !trailingText) {
-            compactList = { role, parent, prefix: compactEntry[1] };
-          }
-        }
-      }
-      if (section === "source" && pair.key.range) {
-        const key = document.positionAt(pair.key.range[0]);
+      const parent = section === "children" ? parentRule(model, ancestorComponents(parents)) : undefined;
+      const key = document.positionAt(pair.key.range[0]);
+      const end = pair.value?.range?.[2] ?? pair.key.range[2] + 1;
+      const following = position.line > key.line && indent > key.character &&
+        (cursor <= end || !source.slice(end, cursor - fragment.length).trim());
+      if (section === "source") {
         const sameLine = key.line === position.line;
-        const end = pair.value?.range?.[2] ?? pair.key.range[2] + 1;
-        const prefix = sameLine ? activeField?.[1] === "source" && activeField[2] : line.trim();
-        if (typeof prefix === "string" && /^[\w.:-]*$/.test(prefix) && !trailingText &&
-            (sameLine || (position.line > key.line && indent > key.character &&
-              (cursor <= end || !source.slice(end, cursor - prefix.length).trim()))) &&
-            (!isMap(pair.value) || sameLine)) {
-          compactList = { role, prefix, inlineSource: sameLine };
+        const prefix = sameLine ? line.match(/^\s*source:\s*([\w.:-]*)$/)?.[1] : fragment;
+        if ((sameLine || following) && typeof prefix === "string" && /^[\w.:-]*$/.test(prefix) && !isMap(pair.value)) {
+          componentContext = { role, prefix, inlineSource: sameLine };
+        }
+      } else if (entry && isSeq(pair.value) && pair.value.range) {
+        const [start] = pair.value.range;
+        if (indent === document.positionAt(start).character && cursor >= start &&
+            (cursor <= end || !source.slice(end, cursor - fragment.length).trim())) {
+          componentContext = { role, parent, prefix: entry[1] };
+        }
+      } else if (!fragment && following && (parent || section === "components")) {
+        const startsAtIndent = !isSeq(pair.value) || indent === document.positionAt(pair.value.range[0]).character;
+        if (startsAtIndent && cursor >= end) {
+          componentContext = { role, parent, prefix: "", addDash: true };
         }
       }
     },
     Map(_key, map, parents) {
-      const component = map.items.find(pair => pair.key?.value === "component");
-      if (!component && isComponentPosition(parents)) {
-        const { component: key, parameters } = componentShape(map);
-        const role = roles[componentSection(parents)];
-        if (role && key?.range && key.range[1] < cursor) {
-          const afterKey = source.slice(key.range[1], cursor);
-          const openMap = !isMap(parameters) && /^:[ \t]*$/.test(afterKey)
-            && !trailingText;
-          const fragment = openMap ? "" :
-            compactAttributeFragment(document, position, source, cursor, line, indent, key, parameters);
-          const parent = parentRule(model, ancestorComponents(parents));
-          const rule = componentRule(model, key.value, parent, role);
-          if (rule && fragment !== undefined) {
-            compactContext = { rule, fragment, parameters, openMap };
-          }
-        }
-      }
-      if (!component?.key?.range || component.key.range[0] > cursor) {
+      if (!isComponentPosition(parents)) {
         return;
       }
-      const componentPosition = document.positionAt(component.key.range[0]);
-      const parameter = map.items.find(pair => ["parameters", "attrs"].includes(pair.key?.value));
-      const mapEnd = map.range?.[2] ?? component.value?.range?.[2] ?? cursor;
-      let mode;
-      if (componentPosition.line === position.line && activeField?.[1] === "component") {
-        mode = "component";
-      } else if (parameter?.key?.range && typeof component.value?.value === "string") {
-        const parameterPosition = document.positionAt(parameter.key.range[0]);
-        const end = parameter.value?.range?.[2] ?? parameter.key.range[2] + 1;
-        const between = source.slice(end, cursor);
-        if (parameterPosition.line < position.line && indent > parameterPosition.character &&
-            (cursor <= end || !between.trim() || !between.slice(0, between.lastIndexOf("\n")).trim())) {
-          mode = "parameter";
-        }
-      }
-      if (!mode && !activeField && typeof component.value?.value === "string" &&
-          componentPosition.line < position.line && indent === componentPosition.character &&
-          cursor >= mapEnd && !source.slice(mapEnd, cursor - line.trim().length).trim()) {
-        mode = "fields";
-      }
-      if (!mode || (context && context.offset > component.key.range[0])) {
+      const { component: key, parameters } = componentShape(map);
+      const role = roles[componentSection(parents)];
+      if (!role || !key?.range || key.range[1] >= cursor) {
         return;
       }
-      const enclosingRule = parentRule(model, ancestorComponents(parents));
-      const section = componentSection(parents);
-      context = { offset: component.key.range[0], mode, parentRule: enclosingRule, section, parameter, component: component.value?.value, map };
+      const parent = parentRule(model, ancestorComponents(parents));
+      const rule = componentRule(model, key.value, parent, role);
+      if (!rule) {
+        return;
+      }
+      const afterKey = source.slice(key.range[1], cursor);
+      const openMap = !isMap(parameters) && /^:[ \t]*$/.test(afterKey) && !trailingText;
+      const parameter = openMap ? "" :
+        compactAttributeFragment(document, position, source, cursor, line, indent, key, parameters);
+      if (parameter !== undefined) {
+        attributeContext = { rule, fragment: parameter, parameters, openMap };
+      }
+      const keyPosition = document.positionAt(key.range[0]);
+      if (position.line > keyPosition.line && indent === keyPosition.character && /^[\w]*$/.test(fragment) &&
+          cursor >= map.range[2] && !source.slice(map.range[2], cursor - fragment.length).trim()) {
+        metadataContext = { rule, map };
+      }
     },
   });
 
-  if (compactContext) {
-    const { rule, fragment, parameters, openMap } = compactContext;
+  if (attributeContext) {
+    const { rule, fragment, parameters, openMap } = attributeContext;
     if (openMap) {
+      if (!rule.required.length && !rule.optional.length && rule.children?.length) {
+        const item = completionItem("children", vscode.CompletionItemKind.Property, position, "");
+        const indentation = /^\s*-/.test(line) ? "  " : "";
+        item.insertText = `${line.endsWith(":") ? " " : ""}{}\n${indentation}children:\n${indentation}  `;
+        item.command = { command: "editor.action.triggerSuggest", title: "Show child components" };
+        return [item];
+      }
       return parameterItems(rule, position, "", new Set()).map(item => {
         const snippet = new vscode.SnippetString().appendText(`${line.endsWith(":") ? " " : ""}{ ${item.label}: `);
         appendParameterValue(snippet, rule, item.label);
@@ -831,6 +817,18 @@ function completions(document, position, model) {
     }
     const field = fragment.match(/^([\w.-]+):\s*(.*)$/);
     if (field) {
+      if (field[1] === "tlsContext" && rule.children?.includes("tls:context")) {
+        const configs = yaml.get("configs", true);
+        const grouped = isMap(configs) ? configs.get("components", true) : configs;
+        const files = yaml.get("files", true);
+        const nodes = [...(grouped?.items ?? []),
+          ...(files?.items ?? []).flatMap(file => isMap(file) ? file.get("configs", true)?.items ?? [] : [])];
+        return nodes.filter(isMap).map(componentShape)
+          .filter(({ component }) => component?.value === "tls:context")
+          .map(({ parameters }) => parameters?.get?.("name"))
+          .filter(name => typeof name === "string" && name.length)
+          .map(name => completionItem(name, vscode.CompletionItemKind.EnumMember, position, field[2], "Named TLS context"));
+      }
       return parameterValues(rule, position, field[1], field[2]);
     }
     if (/^[\w.-]*$/.test(fragment)) {
@@ -841,113 +839,28 @@ function completions(document, position, model) {
       return parameterItems(rule, position, fragment, present);
     }
   }
-  if (compactList) {
-    return compactComponentItems(model, compactList.parent, compactList.role, position,
-      compactList.prefix, line, compactList.inlineSource);
+  if (componentContext) {
+    return compactComponentItems(model, componentContext, position, line);
   }
-  const kinds = vscode.CompletionItemKind;
-  if (childList && bareEntry) {
-    return childList.children.map(name => childCompletion(
-      name, childList, model, position, bareEntry[1], line, { bare: true, trailingText },
-    ));
-  }
-  const configs = yaml.get("configs", true);
-  const configList = isMap(configs) ? configs.get("components", true) : configs;
-  const configEntry = line.match(/^\s*-\s*((?:comp\w*)?)$/);
-  let configReplacement;
-  if (configEntry && configList?.range) {
-    const [start, , end] = configList.range;
-    if (indent === document.positionAt(start).character && cursor >= start &&
-        (cursor <= end || !source.slice(end, cursor - line.trim().length).trim())) {
-      configReplacement = configEntry[1];
+  if (metadataContext) {
+    const { rule, map } = metadataContext;
+    const fields = [["description", "description: "], ["documentation", "documentation:\n  name: "]];
+    if (rule.children?.length) {
+      fields.unshift(["children", "children:\n  "]);
     }
-  }
-  if (!activeField && configReplacement === undefined) {
-    const unfinished = configList?.items?.find(item => {
-      if (!isMap(item) || item.has("component") || !item.range) {
-        return false;
+    if (rule.allows_text) {
+      fields.unshift(["text", "text: |\n  "]);
+    }
+    return fields.filter(([key]) => !map.has(key)).map(([key, insertText]) => {
+      const item = completionItem(key, vscode.CompletionItemKind.Property, position, fragment);
+      item.insertText = insertText;
+      if (key === "children") {
+        item.command = { command: "editor.action.triggerSuggest", title: "Show child components" };
       }
-      const [start, , end] = item.range;
-      return position.line > document.positionAt(start).line &&
-        indent === document.positionAt(start).character &&
-        cursor >= end && !source.slice(end, cursor - line.trim().length).trim();
-    });
-    if (unfinished) {
-      configReplacement = line.trim();
-    }
-  }
-  if (configReplacement !== undefined) {
-    return Object.entries(model.modules).flatMap(([prefix, module]) =>
-      Object.entries(module.components).filter(([, rule]) => rule.role === "config")
-        .map(([name]) => {
-          const component = `${prefix}:${name}`;
-          const spelling = componentId(model, name, undefined, "config") === component ? name : component;
-          const item = completionItem(spelling, kinds.Class, position, configReplacement, component);
-          if (configReplacement) {
-            item.filterText = `component: ${spelling}`;
-          }
-          item.insertText = `${line.endsWith("-") ? " " : ""}component: ${spelling}`;
-          return item;
-        }));
-  }
-  if (context?.mode === "component") {
-    const role = roles[context.section];
-    const names = context.section === "children" && context.parentRule
-      ? context.parentRule.children
-      : roleComponents(model, role);
-    if (role === "child") {
-      return names.map(name => childCompletion(name, context.parentRule, model, position, activeField[2], line, {
-        map: context.map, trailingText,
-      }));
-    }
-    return names.map(name => {
-      const short = name.slice(name.indexOf(":") + 1);
-      const spelling = !activeField[2].includes(":") && componentId(model, short, undefined, role) === name ? short : name;
-      return completionItem(spelling, kinds.Class, position, activeField[2], name);
-    });
-  }
-  if (!context) {
-    return [];
-  }
-  const rule = componentRule(model, context.component, context.parentRule, roles[context.section]);
-  if (!rule) {
-    return [];
-  }
-  if (context.mode === "fields") {
-    const fields = [];
-    if (!context.parameter && (rule.required.length || rule.optional.length)) {
-      fields.push(["parameters", "Connector parameters"]);
-    }
-    if (!context.map.has("children") && rule.children?.length) {
-      fields.push(["children", "Nested connector components"]);
-    }
-    if (context.section === "configs" && !context.map.has("fileName")) {
-      fields.push(["fileName", "Output path under src/main/mule"]);
-    }
-    const items = fields.map(([name, detail]) => {
-      const item = completionItem(name, kinds.Property, position, line.trim(), detail);
-      item.insertText = name === "fileName" ? "fileName: " : `${name}:\n  `;
       return item;
     });
-    if (context.section === "children" && !context.parameter) {
-      items.push(...parameterItems(rule, position, line.trim(), new Set(), "parameters:\n  "));
-    }
-    return items;
   }
-
-  if (activeField) {
-    if (activeField[1] === "tlsContext" && rule.children?.includes("tls:context")) {
-      return (configList?.items ?? []).filter(isMap).map(componentShape)
-        .filter(({ component }) => component && componentId(model, component.value, undefined, "config") === "tls:context")
-        .map(({ parameters }) => parameters?.get?.("name"))
-        .filter(name => typeof name === "string" && name.length)
-        .map(name => completionItem(name, kinds.EnumMember, position, activeField[2], "Named TLS context"));
-    }
-    return parameterValues(rule, position, activeField[1], activeField[2]);
-  }
-
-  const present = new Set(context.parameter.value?.items?.map(pair => pair.key?.value));
-  return parameterItems(rule, position, line.trim(), present);
+  return [];
 }
 
 function editorDiagnostic(document, yaml, item) {
@@ -963,7 +876,7 @@ function editorDiagnostic(document, yaml, item) {
         !yaml.hasIn([...traversed, segment]) && yaml.hasIn([...traversed, "attrs"]) ? "attrs" : segment;
       const next = yaml.getIn([...traversed, key], true);
       if (!next?.range) {
-        if (isMap(closest) && !closest.has("component") && closest.items.length === 1) {
+        if (isMap(closest) && closest.items.length) {
           const compact = closest.items[0];
           if (key === "component") {
             closest = compact.key;

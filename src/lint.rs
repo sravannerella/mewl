@@ -85,7 +85,7 @@ impl Model<'_> {
             Err(error) => {
                 return vec![Diagnostic::new(
                     "unknown-component",
-                    format!("{error}. Load its model with mewl fetch or mewl prepare."),
+                    format!("{error}. Run mewl install to load its model."),
                 )
                 .at(Key("component"))]
             }
@@ -304,7 +304,7 @@ fn validate(app: &App, registry: &Registry, existing: Option<&References>) -> Ve
             .configs
             .iter()
             .map(|(name, kind)| (name.clone(), kind.as_str()))
-            .chain(app.configs.components().iter().filter_map(|node| {
+            .chain(app.configuration_nodes().filter_map(|node| {
                 Some((node.attrs.get("name")?.clone(), node.component.as_str()))
             }))
             .collect(),
@@ -330,7 +330,7 @@ fn validate(app: &App, registry: &Registry, existing: Option<&References>) -> Ve
         if grouped { error.at(Key("configs")) } else { config_entry(error, index) }
     };
     let mut diagnostics = Vec::new();
-    if app.flow_files().next().is_none() && (existing.is_none() || app.configs.is_empty()) {
+    if !app.flow_files().any(|(_, flows)| !flows.is_empty()) && app.configuration_nodes().next().is_none() {
         let message = if existing.is_some() {
             "Add at least one flow or global configuration."
         } else {
@@ -387,7 +387,6 @@ fn validate(app: &App, registry: &Registry, existing: Option<&References>) -> Ve
     let mut names: BTreeSet<_> = references.flows.iter().collect();
     for (file_index, file) in app.files.iter().enumerate() {
         if !super::valid_xml_file(&file.name)
-            || file.name.eq_ignore_ascii_case("global.xml")
             || config_files.contains_key(&file.name.to_ascii_lowercase())
         {
             diagnostics.push(Diagnostic::new("flow-file-name",
@@ -405,9 +404,9 @@ fn validate(app: &App, registry: &Registry, existing: Option<&References>) -> Ve
                 .at(Key("files")),
             );
         }
-        if file.flows.is_empty() {
+        if file.flows.is_empty() && file.configs.is_empty() {
             diagnostics.push(
-                Diagnostic::new("empty-flow-file", "Add at least one flow to this file.")
+                Diagnostic::new("empty-flow-file", "Add at least one flow or configuration to this file.")
                     .at(Key("flows"))
                     .at(Index(file_index))
                     .at(Key("files")),
@@ -453,6 +452,22 @@ fn validate(app: &App, registry: &Registry, existing: Option<&References>) -> Ve
                 .at(Index(file_index))
                 .at(Key("files")),
             );
+        }
+    }
+    for (file_index, file) in app.files.iter().enumerate() {
+        for (index, config) in file.configs.iter().enumerate() {
+            let location = |error: Diagnostic| error.at(Index(index)).at(Key("configs")).at(Index(file_index)).at(Key("files"));
+            diagnostics.extend(model.node(config, Role::Config, 0, None).into_iter().map(location));
+            if config.file_name.is_some() {
+                diagnostics.push(location(Diagnostic::new("configuration-file", "Set fileName on the enclosing file.").at(Key("fileName"))));
+            }
+            if let Some(name) = config.attrs.get("name") {
+                if references.configs.contains_key(name) {
+                    diagnostics.push(location(Diagnostic::new(
+                        "duplicate-config", format!("Configuration `{name}` is also defined in an untouched XML file."),
+                    ).at(Key("name")).at(Key("parameters"))));
+                }
+            }
         }
     }
     let groups = std::iter::once((None, app.flows.as_slice())).chain(
@@ -612,6 +627,11 @@ fn resolve_names(app: &mut App, registry: &Registry) -> Vec<Diagnostic> {
             .map(|error| error.at(Index(index)).at(Key("flows"))));
     }
     for (file_index, file) in app.files.iter_mut().enumerate() {
+        for (index, config) in file.configs.iter_mut().enumerate() {
+            errors.extend(names.resolve_node(config, Role::Config, None).into_iter().map(|error| {
+                error.at(Index(index)).at(Key("configs")).at(Index(file_index)).at(Key("files"))
+            }));
+        }
         for (index, flow) in file.flows.iter_mut().enumerate() {
             errors.extend(names.resolve_flow(flow).into_iter().map(|error| {
                 error.at(Index(index)).at(Key("flows")).at(Index(file_index)).at(Key("files"))

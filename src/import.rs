@@ -1,18 +1,16 @@
 // Translate only XML that the YAML compiler can represent without changing its meaning.
 use super::{
-    lint, App, ConfigFile, Configs, Documentation, Flow, FlowFile, FlowKind, Handler, Map, Node, Registry, CORE, DOC,
+    lint, App, Configs, Documentation, Flow, FlowFile, FlowKind, Handler, Map, Node, Registry, CORE, DOC,
     XSI,
 };
 use anyhow::{bail, ensure, Context, Result};
 use roxmltree::{Document, Node as Xml};
-use std::path::Path;
 
 fn parse(bytes: &[u8]) -> Result<Document<'_>> {
     Ok(Document::parse(std::str::from_utf8(bytes)?)?)
 }
 
 pub(super) fn application(
-    project: &Path,
     files: &Map<Vec<u8>>,
     registry: &Registry,
 ) -> Result<App> {
@@ -58,7 +56,6 @@ pub(super) fn application(
         properties: Vec::new(),
     };
 
-    let mut configs = ConfigFile { name: None, components: Vec::new() };
     for (name, bytes) in files {
         if let Some(relative) = name
             .strip_prefix("src/main/mule/")
@@ -73,40 +70,38 @@ pub(super) fn application(
             let is_flow = |node: Xml<'_, '_>| {
                 node.has_tag_name((CORE, "flow")) || node.has_tag_name((CORE, "sub-flow"))
             };
-            if !root.children().any(is_flow) {
-                if root.children().any(|node| node.is_element()) {
-                    ensure!(configs.name.is_none(), "Configurations span multiple XML files");
-                    configs.name = Some(relative.to_owned());
-                    for node in root.children().filter(Xml::is_element) {
-                        configs.components.push(component(node, registry)?);
-                    }
+            let mut configs = Vec::new();
+            let mut flows = Vec::new();
+            for node in root.children().filter(Xml::is_element) {
+                if is_flow(node) {
+                    flows.push(flow(node, registry)?);
+                } else {
+                    ensure!(flows.is_empty(), "Configuration after a flow in {relative}");
+                    configs.push(component(node, registry)?);
                 }
-            } else {
-                let flows = root
-                    .children()
-                    .filter(Xml::is_element)
-                    .map(|node| flow(node, registry))
-                    .collect::<Result<Vec<_>>>()?;
-                app.files.push(FlowFile {
-                    name: relative.into(),
-                    flows,
-                });
             }
-        } else if name.starts_with("src/") && !name.starts_with("src/main/resources/") {
-            bail!("Additional project source {name} requires a structural export");
+            if !configs.is_empty() || !flows.is_empty() {
+                app.files.push(FlowFile { name: relative.into(), configs, flows });
+            } else {
+                ensure!(root.children().all(|node| node.is_comment() || node.is_text()),
+                    "Unsupported XML content in {relative}");
+            }
         }
     }
-
-    app.configs = Configs::Grouped(configs);
-    let generated = lint::checked_compile(&mut app, registry, project)?;
+    lint::check(&mut app, registry, None)?;
+    let generated = super::render_application(&app, registry, Map::new())?;
     for (name, original) in files
         .iter()
         .filter(|(name, _)| name.starts_with("src/main/mule/"))
     {
-        let rendered = generated
-            .get(name)
-            .with_context(|| format!("YAML cannot reconstruct {name}"))?;
         let original = parse(original)?;
+        let Some(rendered) = generated.get(name) else {
+            let root = original.root_element();
+            ensure!(root.attributes().all(|attr| attr.namespace() == Some(XSI) && attr.name() == "schemaLocation")
+                && root.children().all(|node| node.is_comment() || node.is_text() && node.text().is_none_or(|text| text.trim().is_empty())),
+                "YAML cannot reconstruct {name}");
+            continue;
+        };
         let rendered = parse(rendered)?;
         ensure!(
             same_xml(original.root(), rendered.root()),
@@ -237,9 +232,9 @@ fn same_xml(left: Xml<'_, '_>, right: Xml<'_, '_>) -> bool {
     let ignore_indentation = left.children().any(|node| node.is_element())
         || right.children().any(|node| node.is_element());
     let significant = |node: &Xml<'_, '_>| {
-        !ignore_indentation
+        !node.is_comment() && (!ignore_indentation
             || !node.is_text()
-            || node.text().is_some_and(|text| !text.trim().is_empty())
+            || node.text().is_some_and(|text| !text.trim().is_empty()))
     };
     let mut left = left.children().filter(significant);
     let mut right = right.children().filter(significant);
