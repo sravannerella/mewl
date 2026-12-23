@@ -10,9 +10,9 @@ Use **Format Document** in Mule mode or choose **Format Document With… → Mew
 
 ## Connector-aware editing
 
-Install the Mewl CLI and put `mewl` on PATH, or set `mewl.executable` to its full path. In a trusted workspace, the extension runs diagnostics as you edit. Hover over a component or parameter for model details. Press **Ctrl+Space** for component names, parameters, and allowed values. Standalone YAML uses the cached connector versions declared under `dependencies` with Mewl CLI 0.6.0 or newer.
+Install the Mewl CLI and put `mewl` on PATH, or set `mewl.executable` to its full path. In a trusted workspace, the extension runs diagnostics as you edit. Hover over a component or parameter for model details. Press **Ctrl+Space** for component names, parameters, and allowed values. Standalone YAML uses the cached connector versions declared under `dependencies` with Mewl CLI 0.7.0 or newer.
 
-Run **Mewl: Fetch All Dependencies** from the Command Palette to resolve the open file's dependencies with Maven. Uncached dependencies are underlined in red. Results are shown in the Mewl output channel.
+Click the refresh icon in the Mule editor toolbar or run **Mewl: Install Dependencies** from the Command Palette. Mewl installs dependencies from the open YAML and reruns diagnostics. Unresolved dependencies offer an **Install Mewl dependencies** Quick Fix. Maven errors appear in the Mewl output channel. Hover over a component or attribute and select **View model docs** to open the cached model.
 
 For inline TLS, add `tls:context` under the HTTP connection's `children`. Press **Ctrl+Space** within its `parameters` to see supported settings, or within its `children` to add stores. The HTTP parameter `tlsContext` takes a named TLS context reference.
 

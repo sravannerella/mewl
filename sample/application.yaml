@@ -6,22 +6,18 @@ version: "1.0.0"
 dependencies:
   - org.mule.connectors:mule-http-connector:1.10.3
 
-resources:
-  - dw/healthcheck.dwl
-
-project_files_dir: starter.files
-
 configs:
-  - fileName: http-config.xml
-    component: http:listener-config
-    description: Serve the health endpoint on port 8081.
-    parameters:
-      name: health-http
-    children:
-      - component: http:listener-connection
-        parameters:
-          host: localhost
-          port: "8081"
+  fileName: global.xml
+  components:
+    - component: http:listener-config
+      description: Serve the health endpoint on port 8081.
+      parameters:
+        name: health-http
+      children:
+        - component: http:listener-connection
+          parameters:
+            host: localhost
+            port: "8081"
 
 files:
   - fileName: application.xml
@@ -49,4 +45,4 @@ files:
                 children:
                   - component: ee:set-payload
                     parameters:
-                      resource: dw/healthcheck.dwl
+                      resource: dw/health-check.dwl

@@ -6,7 +6,7 @@ Mewl generates Mule XML from YAML. The CLI and VS Code extension share connector
 
 A prebuilt `mewl` binary runs without Rust. To build and install from source, install Rust and run `cargo install --path .`. Put the binary on PATH so VS Code can find it.
 
-`fetch`, `fetch-all`, and `prepare` need Maven and a JDK (17 or newer) to load connector metadata. Validation, completion, and XML generation use the local cache.
+`mewl install` and `mewl prepare` need Maven and a JDK (17 or newer) to load connector metadata. Validation, completion, and XML generation use the local cache.
 
 ## Commands
 
@@ -14,39 +14,37 @@ Run these commands from your Mule project directory. Replace `greeting.yaml` wit
 
 | Step | Command | Result |
 | --- | --- | --- |
-| Start or import a project | `mewl .` | Creates starter YAML or exports an existing Mule project to YAML. Existing projects also have their connector models prepared. |
-| 1. Fetch a connector | `mewl fetch http 1.10.3` | Downloads the specified version and prints the SQLite model location. The version is required. |
-| Fetch the YAML dependencies | `mewl fetch-all greeting.yaml` | Resolves the declared dependencies in one Maven batch and caches connector models. |
-| 2. Create a POM | `mewl plan greeting.yaml` | Writes a formatted `pom.xml` in the current directory. Skip this step if you already have a POM. |
-| 3. Prepare the project | `mewl prepare` | Caches the versions resolved from the current POM. Run it again after changing Maven dependencies, parents, or active profiles. |
-| 4. Validate YAML | `mewl validate greeting.yaml --project .` | Checks the YAML against the current project's connector models. Add `--json` for machine-readable diagnostics. |
-| 5. Generate the project | `mewl generate greeting.yaml` | Scaffolds the Mule project or updates the selected XML in a project that already has Mule XML. |
-| 6. Build | `mvn package` | Builds the Mule application JAR. |
+| Start or import | `mewl .` | Creates starter YAML and its DataWeave file, or exports an existing Mule project. |
+| Start a named project | `mewl . --name "Greeting API"` | Sets the project name and uses `greeting-api.xml` for the main flow file. |
+| Install dependencies | `mewl install greeting.yaml` | Resolves Maven dependencies, caches connector models, and prints the database path. The input defaults to `application.yaml`. |
+| Validate YAML | `mewl validate greeting.yaml` | Checks the YAML against installed models. Add `--json` for machine-readable diagnostics. |
+| Generate Mule files | `mewl generate greeting.yaml` | Creates the Mule project or updates the selected XML in an existing project. |
+| Build | `mvn package` | Builds the Mule application JAR. |
 
-In an empty directory, `mewl .` creates only `application.yaml`. Then run `mewl generate application.yaml`. The starter pins the HTTP Connector, configures a listener on port 8081, and includes the DataWeave resource for `GET /health`. Generation resolves the YAML’s Maven dependencies. With an existing POM, run `mewl prepare` before generating. Set `MEWL_HOME` to choose the connector cache directory.
+In a new directory, run `mewl .`, `mewl install`, and `mewl generate application.yaml`. The starter serves `GET /health` on port 8081. Set `MEWL_HOME` to choose the connector cache directory.
 
 ## YAML layout
 
-Declare pinned Mule connectors as `group:artifact:version`. This shorthand uses the `mule-plugin` classifier. The mapping form supports other classifiers, types, and scopes.
+Declare pinned Mule connectors as `group:artifact:version`. Each line can use a different group ID. This shorthand uses the `mule-plugin` classifier. The mapping form supports other classifiers, types, and scopes.
 
 ```yaml
 dependencies:
   - org.mule.connectors:mule-http-connector:1.10.3
 
 configs:
-  - fileName: config/http.xml
-    component: http:listener-config
-    parameters:
-      name: health-http
-    children:
-      - component: http:listener-connection
-        parameters:
-          host: localhost
-          port: "8081"
+  fileName: global.xml
+  components:
+    - component: http:listener-config
+      parameters:
+        name: health-http
+      children:
+        - component: http:listener-connection
+          parameters:
+            host: localhost
+            port: "8081"
 ```
 
-Each config writes to its `fileName` relative to `src/main/mule`. Configs sharing a filename go together. Omit `fileName` to use `global.xml`.
-
+All config components go in one file under `src/main/mule`. Set `configs.fileName` once or omit it to use `global.xml`.
 
 Use `files` to group flows by their output path relative to `src/main/mule`. See the [sample YAML](sample/application.yaml).
 
@@ -63,7 +61,7 @@ files:
 
 A flow can omit `source`. Use `kind: subflow` for a Mule subflow. Add an optional `description` to a flow, component, or error handler to emit `doc:description`.
 
-List files under `resources` to copy them into `src/main/resources`. Use the `config/` subdirectory for configuration files. To load a property file, declare `core:configuration-properties` under `configs` and set its `file` parameter. The `resources` and legacy `properties` lists copy files without adding XML to `global.xml`.
+Put resource files under `resources/` and reference them directly from components. For example, `resource: dw/health-check.dwl` copies `resources/dw/health-check.dwl` to `src/main/resources/dw/health-check.dwl` on generation. To load a property file, declare `core:configuration-properties` under `configs.components` and set its `file` parameter.
 
 ## Import an existing project
 
@@ -75,19 +73,11 @@ Exports list resolved connector versions and store the original `pom.xml` and pr
 
 For XML beyond the flow DSL, Mewl exports `application.snapshot.yaml` and its sibling asset folder. Edit the snapshot and run `mewl generate application.snapshot.yaml` to update selected XML or rebuild the project.
 
-The [sample YAML](sample/application.yaml) references a separate [DataWeave file](sample/starter.files/src/main/resources/dw/healthcheck.dwl). The CLI supplies this file when generating from the starter in an empty directory.
-
-```yaml
-- component: ee:set-payload
-  parameters:
-    resource: dw/healthcheck.dwl
-```
-
 ## VS Code
 
 Install the VSIX and open a Mewl YAML file. Recognized files switch to the **Mule** language mode and use the Mewl formatter. You can also select **Mule** from the status bar.
 
-With Mewl CLI 0.6 or later installed, use **Mewl: Fetch All Dependencies** in the Command Palette. Dependency lines with no cached match are underlined. Use **Ctrl+Space** for model completions, including nested TLS options. See the [extension setup guide](vscode/README.md).
+With Mewl CLI 0.7 or later installed, click the refresh icon in the Mule editor toolbar to install dependencies and check the YAML. Unresolved dependencies offer an **Install Mewl dependencies** Quick Fix. Use **Ctrl+Space** for completions or hover and choose **View model docs** to inspect the cached model. See the [extension setup guide](vscode/README.md).
 
 ## Uninstall
 

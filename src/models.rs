@@ -298,7 +298,7 @@ pub(super) fn registry(project: Option<&Path>) -> Result<Registry> {
     for key in keys {
         let (prefix, module) = cached(&db, &key)?.with_context(|| {
             format!(
-                "Missing model for {}:{}:{}. Run mewl prepare or mewl fetch again.",
+                "Missing model for {}:{}:{}. Run mewl install again.",
                 key.group, key.artifact, key.version
             )
         })?;
@@ -311,15 +311,19 @@ pub(super) fn registry(project: Option<&Path>) -> Result<Registry> {
     Ok(registry)
 }
 
-pub(super) fn registry_for_app(project: Option<&Path>, app: &super::App) -> Result<Registry> {
-    let mut registry = registry(project)?;
-    if project.is_some() || app.dependencies.is_empty() {
+pub(super) fn registry_for_dependencies(
+    project: Option<&Path>,
+    dependencies: &[super::DeclaredDependency],
+) -> Result<Registry> {
+    let mut registry = match registry(project) {
+        Err(_) if project.is_some() && !dependencies.is_empty() => registry(None)?,
+        result => result?,
+    };
+    if dependencies.is_empty() {
         return Ok(registry);
     }
     let db = database(&home()?)?;
-    for dependency in app
-        .dependencies
-        .iter()
+    for dependency in dependencies.iter()
         .filter(|dependency| dependency.classifier.as_deref() == Some("mule-plugin"))
     {
         let same_artifact = |model: &Dependency| {

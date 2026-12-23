@@ -1,6 +1,6 @@
 // Translate only XML that the YAML compiler can represent without changing its meaning.
 use super::{
-    lint, App, Documentation, Flow, FlowFile, FlowKind, Handler, Map, Node, Registry, CORE, DOC,
+    lint, App, ConfigFile, Configs, Documentation, Flow, FlowFile, FlowKind, Handler, Map, Node, Registry, CORE, DOC,
     XSI,
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -50,17 +50,14 @@ pub(super) fn application(
             .collect(),
         project_files: Map::new(),
         project_files_dir: None,
-        configs: Vec::new(),
+        configs: Configs::default(),
         files: Vec::new(),
         flows: Vec::new(),
-        resources: files
-            .keys()
-            .filter_map(|name| name.strip_prefix("src/main/resources/"))
-            .map(str::to_owned)
-            .collect(),
+        resources: Vec::new(),
         properties: Vec::new(),
     };
 
+    let mut configs = ConfigFile { name: None, components: Vec::new() };
     for (name, bytes) in files {
         if let Some(relative) = name
             .strip_prefix("src/main/mule/")
@@ -76,10 +73,12 @@ pub(super) fn application(
                 node.has_tag_name((CORE, "flow")) || node.has_tag_name((CORE, "sub-flow"))
             };
             if !root.children().any(is_flow) {
-                for node in root.children().filter(Xml::is_element) {
-                    let mut config = component(node, registry)?;
-                    config.file_name = (relative != "global.xml").then(|| relative.to_owned());
-                    app.configs.push(config);
+                if root.children().any(|node| node.is_element()) {
+                    ensure!(configs.name.is_none(), "Configurations span multiple XML files");
+                    configs.name = Some(relative.to_owned());
+                    for node in root.children().filter(Xml::is_element) {
+                        configs.components.push(component(node, registry)?);
+                    }
                 }
             } else {
                 let flows = root
@@ -97,6 +96,7 @@ pub(super) fn application(
         }
     }
 
+    app.configs = Configs::Grouped(configs);
     let generated = lint::checked_compile(&app, registry, project)?;
     for (name, original) in files
         .iter()

@@ -32,7 +32,10 @@ struct Cli {
 enum Command {
     /// Start with YAML in a new directory or export an existing Mule project.
     #[command(name = ".")]
-    Init,
+    Init {
+        #[arg(long)]
+        name: Option<String>,
+    },
     /// Remove this binary or an explicitly selected older prebuilt binary.
     Uninstall { binary: Option<PathBuf> },
     /// Create a starter Maven POM for a new project.
@@ -47,9 +50,12 @@ enum Command {
         project: PathBuf,
     },
     /// Download and cache a specific connector version.
+    #[command(hide = true)]
     Fetch { connector: String, version: String },
-    /// Resolve all dependencies for a YAML document in one Maven invocation.
-    FetchAll {
+    /// Install the dependencies declared by a Mule YAML application.
+    #[command(alias = "fetch-all")]
+    Install {
+        #[arg(default_value = "application.yaml")]
         input: PathBuf,
         #[arg(long)]
         stdin: bool,
@@ -360,6 +366,47 @@ impl TryFrom<DependencyInput> for DeclaredDependency {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct ConfigFile {
+    #[serde(default, rename = "fileName", skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    components: Vec<Node>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+enum Configs {
+    Grouped(ConfigFile),
+    Legacy(Vec<Node>),
+}
+
+impl Default for Configs {
+    fn default() -> Self {
+        Self::Grouped(ConfigFile { name: None, components: Vec::new() })
+    }
+}
+
+impl Configs {
+    fn components(&self) -> &[Node] {
+        match self {
+            Self::Grouped(file) => &file.components,
+            Self::Legacy(components) => components,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.components().is_empty()
+    }
+
+    fn file_name<'a>(&'a self, node: &'a Node) -> &'a str {
+        match self {
+            Self::Grouped(file) => file.name.as_deref(),
+            Self::Legacy(_) => node.file_name.as_deref(),
+        }.unwrap_or("global.xml")
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct App {
     #[serde(default = "default_format_version")]
     format_version: u32,
@@ -372,8 +419,8 @@ struct App {
     project_files: Map<portable::File>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     project_files_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    configs: Vec<Node>,
+    #[serde(default, skip_serializing_if = "Configs::is_empty")]
+    configs: Configs,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<FlowFile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -504,15 +551,14 @@ fn doc(body: &str, used: &BTreeSet<String>, reg: &Registry) -> Result<String> {
     }
     Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<mule {ns} xsi:schemaLocation=\"{}\">\n{body}</mule>\n",esc(&loc)?))
 }
+fn safe_resource_name(name: &str) -> Result<()> {
+    ensure!(!name.contains(['\\', ':']), "Unsafe resource path: {name}");
+    project::safe_relative(Path::new(name))
+}
+
 fn local_resource(base: &Path, name: &str) -> Result<Vec<u8>> {
+    safe_resource_name(name)?;
     let rel = Path::new(name);
-    ensure!(
-        !name.is_empty()
-            && rel
-                .components()
-                .all(|x| matches!(x, std::path::Component::Normal(_))),
-        "Unsafe resource path: {name}"
-    );
     let maven_resources = base
         .ancestors()
         .find(|directory| directory.join("pom.xml").is_file())
@@ -535,14 +581,45 @@ fn local_resource(base: &Path, name: &str) -> Result<Vec<u8>> {
     bail!("Resource {name} was not found in resources/ or the Maven project's src/main/resources/")
 }
 impl Node {
-    fn config_file(&self) -> &str {
-        self.file_name.as_deref().unwrap_or("global.xml")
+    fn file_resource(&self) -> Option<(&str, &str)> {
+        let key = if self.component.starts_with("ee:") {
+            "resource"
+        } else if self.component == "core:configuration-properties" {
+            "file"
+        } else {
+            return None;
+        };
+        let value = self.attrs.get(key)?;
+        (!value.contains("${") && !value.starts_with("#[")).then_some((key, value))
     }
 }
 
 impl App {
     fn assets(&self, base: &Path) -> Result<Map<Vec<u8>>> {
         portable::load(base, self.project_files_dir.as_deref(), &self.project_files)
+    }
+
+    fn resource_names(&self) -> BTreeSet<&str> {
+        fn collect<'a>(node: &'a Node, names: &mut BTreeSet<&'a str>) {
+            if let Some((_, resource)) = node.file_resource() {
+                names.insert(resource);
+            }
+            for child in &node.children {
+                collect(child, names);
+            }
+        }
+
+        let mut names = self.resources.iter().chain(&self.properties).map(String::as_str).collect();
+        for node in self.configs.components() {
+            collect(node, &mut names);
+        }
+        for flow in self.flow_files().flat_map(|(_, flows)| flows) {
+            let handler_steps = flow.on_error.iter().flat_map(|handler| &handler.steps);
+            for node in flow.source.iter().chain(&flow.steps).chain(handler_steps) {
+                collect(node, &mut names);
+            }
+        }
+        names
     }
 
     fn flow_files(&self) -> impl Iterator<Item = (&str, &[Flow])> {
@@ -567,14 +644,12 @@ fn valid_xml_file(name: &str) -> bool {
 }
 
 fn compile_validated(a: &App, r: &Registry, base: &Path) -> Result<Map<Vec<u8>>> {
-    let mut rs = BTreeSet::new();
     let mut files = a.assets(base)?;
-    for resource in a.resources.iter().chain(&a.properties) {
-        if rs.insert(resource) {
-            let name = format!("src/main/resources/{resource}");
-            if let std::collections::btree_map::Entry::Vacant(entry) = files.entry(name) {
-                entry.insert(local_resource(base, resource)?);
-            }
+    for resource in a.resource_names() {
+        safe_resource_name(resource)?;
+        let name = format!("src/main/resources/{resource}");
+        if let std::collections::btree_map::Entry::Vacant(entry) = files.entry(name) {
+            entry.insert(local_resource(base, resource)?);
         }
     }
     render_application(a, r, files)
@@ -588,7 +663,7 @@ fn render_application(a: &App, r: &Registry, mut files: Map<Vec<u8>>) -> Result<
         }
     }
     let mut config_names = BTreeSet::new();
-    for c in &a.configs {
+    for c in a.configs.components() {
         if c.component == "core:configuration-properties" {
             continue;
         }
@@ -600,8 +675,8 @@ fn render_application(a: &App, r: &Registry, mut files: Map<Vec<u8>>) -> Result<
         );
     }
     let mut configs: Map<(String, BTreeSet<String>)> = Map::new();
-    for config in &a.configs {
-        let (body, modules) = configs.entry(config.config_file().into()).or_default();
+    for config in a.configs.components() {
+        let (body, modules) = configs.entry(a.configs.file_name(config).into()).or_default();
         body.push_str(&node_xml(config, modules)?);
     }
     for (name, (body, modules)) in configs {
@@ -990,7 +1065,7 @@ fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> 
     Ok(())
 }
 
-fn fetch_all(input: &Path, stdin: bool) -> Result<()> {
+fn install(input: &Path, stdin: bool) -> Result<()> {
     let app: App = if stdin {
         serde_yaml::from_reader(std::io::stdin().lock()).context("Invalid Mule application YAML")?
     } else {
@@ -998,18 +1073,17 @@ fn fetch_all(input: &Path, stdin: bool) -> Result<()> {
     };
     let assets = app.assets(input_base(input))?;
     let has_exported_pom = assets.contains_key("pom.xml");
-    match (app.dependencies.is_empty() || has_exported_pom, input_project(input)) {
-        (true, Some(project)) => project::prepare(&project)?,
-        _ => {
-            let pom = declared_pom(&app, &assets)?
-                .context("Add dependencies to the YAML or open a Maven project")?;
-            project::resolve_pom(&pom, &assets)?;
-        }
+    let project = input_project(input);
+    if let Some(project) = &project {
+        project::prepare(project)?;
+    } else if let Some(pom) = declared_pom(&app, &assets)? {
+        project::resolve_pom(&pom, &assets)?;
     }
-    if has_exported_pom {
-        let missing = models::missing_dependencies(&app)?;
-        if !missing.is_empty() {
-            let dependencies = missing.into_iter().map(|index| app.dependencies[index].clone()).collect::<Vec<_>>();
+    if project.is_some() || has_exported_pom {
+        let dependencies = models::missing_dependencies(&app)?.into_iter()
+            .map(|index| app.dependencies[index].clone())
+            .collect::<Vec<_>>();
+        if !dependencies.is_empty() {
             let pom = render_pom(&app, &dependencies, project::STARTER_RUNTIME, "4.10.4")?;
             project::resolve_pom(pom.as_bytes(), &assets)?;
         }
@@ -1017,14 +1091,14 @@ fn fetch_all(input: &Path, stdin: bool) -> Result<()> {
     if !models::missing_dependencies(&app)?.is_empty() {
         bail!("Some dependencies are still missing from the local cache. Run mewl validate to see which ones.");
     }
-    println!("Finished fetching project dependencies");
+    println!("Installed project dependencies");
     println!("Model database: {}", models::home()?.join("models.sqlite3").display());
     Ok(())
 }
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Init => project::init(Path::new(".")),
+        Command::Init { name } => project::init(Path::new("."), name.as_deref()),
 
         Command::Uninstall { binary } => uninstall::run(binary),
         Command::Plan { input, output } => {
@@ -1043,17 +1117,20 @@ fn main() -> Result<()> {
         }
         Command::Prepare { project } => project::prepare(&project),
         Command::Fetch { connector, version } => models::fetch(&connector, &version),
-        Command::FetchAll { input, stdin } => fetch_all(&input, stdin),
+        Command::Install { input, stdin } => install(&input, stdin),
         Command::Model { project, stdin } => {
-            let app = if stdin {
-                let mut yaml = Vec::new();
-                std::io::stdin().lock().read_to_end(&mut yaml)?;
-                serde_yaml::from_slice::<App>(&yaml).ok()
+            #[derive(Deserialize)]
+            struct EditorModel {
+                #[serde(default)]
+                dependencies: Vec<DeclaredDependency>,
+            }
+            let editor = if stdin {
+                serde_yaml::from_reader::<_, EditorModel>(std::io::stdin().lock()).ok()
             } else {
                 None
             };
-            let registry = match app {
-                Some(app) => models::registry_for_app(project.as_deref(), &app)?,
+            let registry = match editor {
+                Some(editor) => models::registry_for_dependencies(project.as_deref(), &editor.dependencies)?,
                 None => models::registry(project.as_deref())?,
             };
             println!("{}", serde_json::to_string(&registry)?);

@@ -203,7 +203,7 @@ fn regular_files(directory: &Path, paths: &mut Vec<PathBuf>) -> Result<()> {
 pub(super) fn references(project: &Path, app: &App, registry: &Registry) -> Result<References> {
     let mut references = References::default();
     let mut covered: BTreeSet<_> = app.flow_files().map(|(path, _)| path.to_ascii_lowercase()).collect();
-    covered.extend(app.configs.iter().map(|config| config.config_file().to_ascii_lowercase()));
+    covered.extend(app.configs.components().iter().map(|config| app.configs.file_name(config).to_ascii_lowercase()));
     let mule = project.join("src/main/mule");
     let mut paths = Vec::new();
     regular_files(&mule, &mut paths)?;
@@ -511,15 +511,29 @@ pub(super) fn has_mule_xml(project: &Path) -> Result<bool> {
     Ok(paths.iter().any(|path| path.extension().is_some_and(|ext| ext == "xml")))
 }
 
-pub(super) fn init(project: &Path) -> Result<()> {
+pub(super) fn init(project: &Path, project_name: Option<&str>) -> Result<()> {
     let project = project.canonicalize()?;
     if !has_mule_xml(&project)? {
         let name = "application.yaml";
         if !project.join(name).exists() {
-            write_into(&project, Map::from([(
-                name.into(),
-                include_bytes!("../sample/application.yaml").to_vec(),
-            )]))?;
+            let starter = include_str!("../sample/application.yaml");
+            let yaml = if let Some(project_name) = project_name {
+                let slug = project_name
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_ascii_lowercase)
+                    .collect::<Vec<_>>()
+                    .join("-");
+                super::xml_name(&slug).context("Choose a project name starting with a letter")?;
+                starter.replace("name: sample\n", &format!("name: {slug}\n"))
+                    .replace("fileName: application.xml", &format!("fileName: {slug}.xml"))
+            } else {
+                starter.to_owned()
+            };
+            write_into(&project, Map::from([
+                (name.into(), yaml.into_bytes()),
+                ("resources/dw/health-check.dwl".into(), include_bytes!("../sample/resources/dw/health-check.dwl").to_vec()),
+            ]))?;
             println!("Created {name}");
         }
         println!("Run mewl generate {name} to create the Mule project.");

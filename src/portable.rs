@@ -53,7 +53,7 @@ pub(super) fn load(
         output
             .entry("src/main/resources/dw/healthcheck.dwl".into())
             .or_insert_with(|| {
-                include_bytes!("../sample/starter.files/src/main/resources/dw/healthcheck.dwl")
+                include_bytes!("../sample/resources/dw/health-check.dwl")
                     .to_vec()
             });
         return Ok(output);

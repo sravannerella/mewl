@@ -52,7 +52,7 @@ struct Model<'a> {
     registry: &'a Registry,
     configs: Map<&'a str>,
     flows: BTreeSet<&'a str>,
-    resources: BTreeSet<&'a str>,
+    resources: Option<&'a BTreeSet<String>>,
 }
 
 impl Model<'_> {
@@ -206,9 +206,15 @@ impl Model<'_> {
                 (!self.flows.contains(value)).then(|| format!("Unknown flow `{value}`."))
             });
         }
-        reference("resource", "resource-reference", &|value| {
-            (!self.resources.contains(value)).then(|| format!("Undeclared resource `{value}`."))
-        });
+        if let Some((field, value)) = node.file_resource() {
+            if self.resources.is_some_and(|files| !files.contains(value)) {
+                diagnostics.push(
+                    Diagnostic::new("resource-reference", format!("Missing resource `{value}`."))
+                        .at(Field(field.to_owned()))
+                        .at(Key("parameters")),
+                );
+            }
+        }
         if node.text.is_some() && (!definition.allows_text || !node.children.is_empty()) {
             diagnostics.push(
                 Diagnostic::new(
@@ -292,7 +298,7 @@ fn validate(app: &App, registry: &Registry, existing: Option<&References>) -> Ve
             .configs
             .iter()
             .map(|(name, kind)| (name.clone(), kind.as_str()))
-            .chain(app.configs.iter().filter_map(|node| {
+            .chain(app.configs.components().iter().filter_map(|node| {
                 Some((node.attrs.get("name")?.clone(), node.component.as_str()))
             }))
             .collect(),
@@ -302,15 +308,22 @@ fn validate(app: &App, registry: &Registry, existing: Option<&References>) -> Ve
             .map(|flow| flow.name.as_str())
             .chain(references.flows.iter().map(String::as_str))
             .collect(),
-        resources: app
-            .resources
-            .iter()
-            .chain(&app.properties)
-            .chain(&references.resources)
-            .map(String::as_str)
-            .collect(),
+        resources: existing.map(|references| &references.resources),
     };
-    let mut diagnostics = model.nodes(&app.configs, Role::Config, "configs");
+    let grouped = matches!(app.configs, super::Configs::Grouped(_));
+    let config_entry = |error: Diagnostic, index| {
+        let error = error.at(Index(index));
+        if grouped {
+            error.at(Key("components")).at(Key("configs"))
+        } else {
+            error.at(Key("configs"))
+        }
+    };
+    let config_file = |error: Diagnostic, index| {
+        let error = error.at(Key("fileName"));
+        if grouped { error.at(Key("configs")) } else { config_entry(error, index) }
+    };
+    let mut diagnostics = Vec::new();
     if app.flow_files().next().is_none() && (existing.is_none() || app.configs.is_empty()) {
         let message = if existing.is_some() {
             "Add at least one flow or global configuration."
@@ -319,18 +332,21 @@ fn validate(app: &App, registry: &Registry, existing: Option<&References>) -> Ve
         };
         diagnostics.push(Diagnostic::new("no-flows", message).at(Key("files")));
     }
-    for (index, config) in app.configs.iter().enumerate() {
+    for (index, config) in app.configs.components().iter().enumerate() {
+        diagnostics.extend(model.node(config, Role::Config, 0, None).into_iter()
+            .map(|error| config_entry(error, index)));
+        if grouped && config.file_name.is_some() {
+            diagnostics.push(config_entry(Diagnostic::new(
+                "configuration-file", "Set fileName once under configs."
+            ).at(Key("fileName")), index));
+        }
         if let Some(name) = config.attrs.get("name") {
             if references.configs.contains_key(name) {
                 diagnostics.push(
-                    Diagnostic::new(
+                    config_entry(Diagnostic::new(
                         "duplicate-config",
                         format!("Configuration `{name}` is also defined in an untouched XML file."),
-                    )
-                    .at(Key("name"))
-                    .at(Key("parameters"))
-                    .at(Index(index))
-                    .at(Key("configs")),
+                    ).at(Key("name")).at(Key("parameters")), index),
                 );
             }
         }
@@ -346,18 +362,15 @@ fn validate(app: &App, registry: &Registry, existing: Option<&References>) -> Ve
     }
 
     let mut config_files = Map::new();
-    for (index, config) in app.configs.iter().enumerate() {
-        let name = config.config_file();
+    for (index, config) in app.configs.components().iter().enumerate() {
+        let name = app.configs.file_name(config);
         let previous = config_files.insert(name.to_ascii_lowercase(), name);
         if !super::valid_xml_file(name) || previous.is_some_and(|previous| previous != name) {
             diagnostics.push(
-                Diagnostic::new(
+                config_file(Diagnostic::new(
                     "configuration-file",
                     "Use a relative .xml path with consistent capitalization.",
-                )
-                .at(Key("fileName"))
-                .at(Index(index))
-                .at(Key("configs")),
+                ), index),
             );
         }
     }
@@ -395,8 +408,8 @@ fn validate(app: &App, registry: &Registry, existing: Option<&References>) -> Ve
             );
         }
     }
-    for (index, config) in app.configs.iter().enumerate() {
-        let name = config.config_file();
+    for (index, config) in app.configs.components().iter().enumerate() {
+        let name = app.configs.file_name(config);
         let conflict = filenames.contains(&name.to_ascii_lowercase())
             || Path::new(name)
                 .ancestors()
@@ -406,13 +419,10 @@ fn validate(app: &App, registry: &Registry, existing: Option<&References>) -> Ve
                 .any(|path| filenames.contains(&path) || config_files.contains_key(&path));
         if conflict {
             diagnostics.push(
-                Diagnostic::new(
+                config_file(Diagnostic::new(
                     "configuration-file-conflict",
                     "The configuration path conflicts with another Mule XML file.",
-                )
-                .at(Key("fileName"))
-                .at(Index(index))
-                .at(Key("configs")),
+                ), index),
             );
         }
     }
@@ -547,11 +557,11 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
         for index in models::missing_dependencies(&app)? {
             let dependency = &app.dependencies[index];
             diagnostics.push(Diagnostic::new("dependency-unresolved", format!(
-                "Couldn't find dependency {}:{}:{} in the local cache. Run Mewl: Fetch All Dependencies.",
+                "Couldn't find dependency {}:{}:{} in the local cache. Run Mewl: Install Dependencies.",
                 dependency.group, dependency.artifact, dependency.version,
             )).at(Segment::Index(index)).at(Segment::Key("dependencies")));
         }
-        let registry = match models::registry_for_app(project, &app) {
+        let registry = match models::registry_for_dependencies(project, &app.dependencies) {
             Ok(registry) => registry,
             Err(error) => {
                 diagnostics.push(Diagnostic::new("model", format!("{error:#}")));

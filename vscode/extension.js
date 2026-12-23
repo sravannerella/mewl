@@ -54,9 +54,12 @@ function projectFor(file) {
 
 function readModel(document, token) {
   const project = projectFor(document.fileName);
-  const source = document.getText();
-  const yaml = !project && /^dependencies\s*:/m.test(source) ? source : undefined;
-  const args = project ? ["model", "--project", project] : yaml ? ["model", "--stdin"] : ["model"];
+  const dependencies = parseDocument(document.getText()).get("dependencies", true);
+  const declared = Array.isArray(dependencies?.items)
+    ? dependencies.items.map(item => item?.toJSON?.()).filter(item => item != null)
+    : [];
+  const yaml = declared.length ? JSON.stringify({ dependencies: declared }) : undefined;
+  const args = ["model", ...(project ? ["--project", project] : []), ...(yaml ? ["--stdin"] : [])];
   return new Promise(resolve => {
     const child = cli(document, args, yaml, (error, stdout) => {
       cancellation.dispose();
@@ -79,6 +82,7 @@ function activate(context) {
   const pending = new Map();
   const switching = new Set();
   const output = vscode.window.createOutputChannel("Mewl");
+  const modelDocuments = new Map();
 
   function cancel(uri) {
     const job = pending.get(uri.toString());
@@ -143,17 +147,19 @@ function activate(context) {
     vscode.workspace.textDocuments.forEach(schedule);
   }
 
-  async function fetchAll() {
-    const document = vscode.window.activeTextEditor?.document;
+  async function install(uri) {
+    const document = uri
+      ? vscode.workspace.textDocuments.find(open => open.uri.toString() === uri)
+      : vscode.window.activeTextEditor?.document;
     if (!document || !isApplication(document)) {
-      vscode.window.showWarningMessage("Open a Mewl application YAML file to fetch its dependencies.");
+      vscode.window.showWarningMessage("Open a Mewl application YAML file to install its dependencies.");
       return;
     }
     const succeeded = await vscode.window.withProgress({
       location: vscode.ProgressLocation.Notification,
-      title: "Mewl: Fetching dependencies",
+      title: "Mewl: Installing dependencies",
     }, () => new Promise(resolve => {
-      cli(document, ["fetch-all", document.fileName, "--stdin"], document.getText(), (error, stdout, stderr) => {
+      cli(document, ["install", document.fileName, "--stdin"], document.getText(), (error, stdout, stderr) => {
         if (stdout.trim()) { output.appendLine(stdout.trim()); }
         if (stderr.trim()) { output.appendLine(stderr.trim()); }
         if (error) { output.appendLine(error.message); }
@@ -164,15 +170,66 @@ function activate(context) {
     if (succeeded) {
       vscode.window.showInformationMessage("Mewl dependencies are ready.");
     } else {
-      vscode.window.showErrorMessage("Mewl couldn’t fetch all dependencies. See the Mewl output channel.");
+      vscode.window.showErrorMessage("Mewl couldn’t install all dependencies. Check the Maven error in the Mewl output channel.");
       output.show(true);
+    }
+  }
+
+  async function openModel(uri, field) {
+    const document = vscode.workspace.textDocuments.find(open => open.uri.toString() === uri);
+    if (!document || !isApplication(document) || typeof field?.component !== "string" ||
+        !Array.isArray(field.ancestors)) {
+      return;
+    }
+    const cancellation = new vscode.CancellationTokenSource();
+    try {
+      const model = await readModel(document, cancellation.token);
+      if (!model) {
+        vscode.window.showWarningMessage("Install dependencies to view the connector model.");
+        return;
+      }
+      const rule = componentRule(model, field.component, parentRule(model, field.ancestors));
+      if (!rule) {
+        return;
+      }
+      const module = model.modules[field.component.split(":")[0]];
+      const coordinate = module?.dependency;
+      const version = coordinate ? ` (${coordinate.version})` : "";
+      const modelUri = vscode.Uri.from({ scheme: "mewl-model", path: `/${field.component.replace(":", "-")}${version}.json`,
+        query: JSON.stringify([uri, field.ancestors]) });
+      modelDocuments.set(modelUri.toString(), JSON.stringify({
+        component: field.component,
+        ...(coordinate && { dependency: coordinate }),
+        ...(module && { namespace: module.namespace, schema: module.schema }),
+        ...rule,
+      }, null, 2));
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(modelUri), { preview: true });
+    } finally {
+      cancellation.dispose();
     }
   }
 
   const watcher = vscode.workspace.createFileSystemWatcher("**/{pom.xml,mewl-models.json,rusty-models.json}");
   context.subscriptions.push(diagnostics, output, watcher,
     vscode.commands.registerCommand("mewl.refresh", refresh),
-    vscode.commands.registerCommand("mewl.fetchAll", fetchAll),
+    vscode.commands.registerCommand("mewl.install", install),
+    vscode.commands.registerCommand("mewl.openModel", openModel),
+    vscode.workspace.registerTextDocumentContentProvider("mewl-model", {
+      provideTextDocumentContent: uri => modelDocuments.get(uri.toString()),
+    }),
+    vscode.languages.registerCodeActionsProvider(muleDocuments, {
+      provideCodeActions(document, _range, context) {
+        const missing = context.diagnostics.filter(item => item.source === "Mewl" && item.code === "dependency-unresolved");
+        if (!missing.length) {
+          return [];
+        }
+        const action = new vscode.CodeAction("Install Mewl dependencies", vscode.CodeActionKind.QuickFix);
+        action.command = { title: action.title, command: "mewl.install", arguments: [document.uri.toString()] };
+        action.diagnostics = missing;
+        action.isPreferred = true;
+        return [action];
+      },
+    }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
     vscode.languages.registerDocumentFormattingEditProvider(
       [...muleDocuments, { language: "mewl", scheme: "untitled" }],
       { provideDocumentFormattingEdits: formatDocument },
@@ -206,6 +263,7 @@ function activate(context) {
     vscode.workspace.onDidCloseTextDocument(document => {
       cancel(document.uri);
       diagnostics.delete(document.uri);
+      modelDocuments.delete(document.uri.toString());
     }),
     vscode.workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration("mewl")) {
@@ -271,6 +329,11 @@ function modelHover(document, field, model) {
     return undefined;
   }
   const contents = new vscode.MarkdownString();
+  const args = encodeURIComponent(JSON.stringify([document.uri.toString(), {
+    component: field.component, ancestors: field.ancestors,
+  }]));
+  contents.isTrusted = { enabledCommands: ["mewl.openModel"] };
+  contents.appendMarkdown(`[View model docs](command:mewl.openModel?${args})\n\n`);
   if (field.parameter !== undefined) {
     const required = rule.required.includes(field.parameter);
     if (!required && !rule.optional.includes(field.parameter)) {
@@ -363,14 +426,49 @@ function completions(document, position, model) {
       }
       const enclosingRule = parentRule(model, ancestorComponents(parents));
       const section = [...parents].reverse().find(parent => isPair(parent) &&
-        ["source", "configs", "steps", "children"].includes(parent.key?.value))?.key?.value;
+        ["source", "configs", "components", "steps", "children"].includes(parent.key?.value))?.key?.value;
       context = { offset: component.key.range[0], mode, parentRule: enclosingRule, section, parameter, component: component.value?.value, map };
     },
   });
 
   const kinds = vscode.CompletionItemKind;
+  const configs = yaml.get("configs", true);
+  const configList = isMap(configs) ? configs.get("components", true) : configs;
+  const configEntry = line.match(/^\s*-\s*((?:comp\w*)?)$/);
+  let configReplacement;
+  if (configEntry && configList?.range) {
+    const [start, , end] = configList.range;
+    if (indent === document.positionAt(start).character && cursor >= start &&
+        (cursor <= end || !source.slice(end, cursor - line.trim().length).trim())) {
+      configReplacement = configEntry[1];
+    }
+  }
+  if (!activeField && configReplacement === undefined) {
+    const unfinished = configList?.items?.find(item => {
+      if (!isMap(item) || item.has("component") || !item.range) {
+        return false;
+      }
+      const [start, , end] = item.range;
+      return position.line > document.positionAt(start).line &&
+        indent === document.positionAt(start).character &&
+        cursor >= end && !source.slice(end, cursor - line.trim().length).trim();
+    });
+    if (unfinished) {
+      configReplacement = line.trim();
+    }
+  }
+  if (configReplacement !== undefined) {
+    return Object.entries(model.modules).flatMap(([prefix, module]) =>
+      Object.entries(module.components).filter(([, rule]) => rule.role === "config")
+        .map(([name]) => {
+          const component = `${prefix}:${name}`;
+          const item = completionItem(component, kinds.Class, position, configReplacement, "Configuration");
+          item.insertText = `${line.endsWith("-") ? " " : ""}component: ${component}`;
+          return item;
+        }));
+  }
   if (context?.mode === "component") {
-    const role = { source: "source", configs: "config", steps: "processor", children: "child" }[context.section];
+    const role = { source: "source", configs: "config", components: "config", steps: "processor", children: "child" }[context.section];
     const names = context.section === "children" && context.parentRule
       ? context.parentRule.children
       : Object.entries(model.modules).flatMap(([prefix, module]) =>
@@ -404,8 +502,7 @@ function completions(document, position, model) {
   }
   if (activeField) {
     if (activeField[1] === "tlsContext" && rule.children?.includes("tls:context")) {
-      const configs = yaml.get("configs", true)?.items ?? [];
-      return configs.filter(config => isMap(config) && config.get("component") === "tls:context")
+      return (configList?.items ?? []).filter(config => isMap(config) && config.get("component") === "tls:context")
         .map(config => (config.get("parameters", true) ?? config.get("attrs", true))?.get?.("name"))
         .filter(name => typeof name === "string" && name.length)
         .map(name => completionItem(name, kinds.EnumMember, position, activeField[2], "Named TLS context"));
