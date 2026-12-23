@@ -10,15 +10,17 @@ A prebuilt `mewl` binary runs without Rust. To build and install from source, in
 
 ## Commands
 
-Run these commands from your Mule project directory. Replace `greeting.yaml` with the path to your YAML.
+Run these commands from your Mule project directory. For `plan`, `prepare`, `install`, `validate`, and `generate`, omit the filename to use the first `.yaml` or `.yml` file in alphabetical order. Pass a path to select a different file.
 
 | Step | Command | Result |
 | --- | --- | --- |
 | Start or import | `mewl .` | Creates starter YAML and its DataWeave file, or exports an existing Mule project. |
 | Start a named project | `mewl . --name "Greeting API"` | Sets the project name and uses `greeting-api.xml` for the main flow file. |
-| Install dependencies | `mewl install greeting.yaml` | Resolves Maven dependencies, caches connector models, and prints the database path. The input defaults to `application.yaml`. |
-| Validate YAML | `mewl validate greeting.yaml` | Checks the YAML against installed models. Add `--json` for machine-readable diagnostics. |
-| Generate Mule files | `mewl generate greeting.yaml` | Creates the Mule project or updates the selected XML in an existing project. |
+| Write a Maven POM | `mewl plan` | Creates the POM from the YAML. |
+| Install dependencies | `mewl install` | Resolves Maven dependencies, caches connector models, and prints the database path. |
+| Prepare an existing project | `mewl prepare` | Uses the YAML when available, or prepares the current POM. |
+| Validate YAML | `mewl validate` | Checks the YAML against installed models. Add `--json` for machine-readable diagnostics. |
+| Generate Mule files | `mewl generate` | Creates the Mule project or updates the selected XML in an existing project. |
 | Build | `mvn package` | Builds the Mule application JAR. |
 
 In a new directory, run `mewl .`, `mewl install`, and `mewl generate application.yaml`. The starter serves `GET /health` on port 8081. Set `MEWL_HOME` to choose the connector cache directory.
@@ -69,15 +71,15 @@ Run `mewl .` from the directory with `pom.xml` and `src/main/mule`. Maven resolv
 
 After editing the export, run `mewl generate application.yaml` in the same project. Each filename in `files` or `configs` replaces its corresponding Mule XML file. In-place generation leaves unlisted files alone. When changing a filename for an existing config, move its XML file to the new path before generating. To write a separate project, use `mewl generate application.yaml --prepared . --output regenerated`.
 
-Exports list resolved connector versions and store the original `pom.xml` and project assets in the sibling folder named by `project_files_dir`, such as `application.files/`. Keep the YAML and that folder together to regenerate elsewhere. Edit the POM to change Maven dependencies for an imported project. Maven still needs access to any private repositories or external parent POMs.
+Exports list resolved connector versions and store the original `pom.xml` and project assets in the project-local `.mewl/` folder by default. Set `project_files_dir` in the YAML to use a different folder. Keep the YAML and that folder together to regenerate elsewhere. Edit the POM to change Maven dependencies for an imported project. Maven still needs access to any private repositories or external parent POMs.
 
 For XML beyond the flow DSL, Mewl exports `application.snapshot.yaml` and its sibling asset folder. Edit the snapshot and run `mewl generate application.snapshot.yaml` to update selected XML or rebuild the project.
 
 ## VS Code
 
-Install the VSIX and open a Mewl YAML file. Recognized files switch to the **Mule** language mode and use the Mewl formatter. You can also select **Mule** from the status bar.
+Install the VSIX and open a Mewl YAML file. Recognized files switch to the **Mewl** language mode and use the Mewl formatter. You can also select **Mewl** from the status bar.
 
-With Mewl CLI 0.7 or later installed, click the refresh icon in the Mule editor toolbar to install dependencies and check the YAML. Unresolved dependencies offer an **Install Mewl dependencies** Quick Fix. Use **Ctrl+Space** for completions or hover and choose **View model docs** to inspect the cached model. See the [extension setup guide](vscode/README.md).
+With Mewl CLI 0.7 or later installed, click the refresh icon in the Mewl editor toolbar to install dependencies and check the YAML. Unresolved dependencies offer an **Install Mewl dependencies** Quick Fix. Use **Ctrl+Space** for completions or hover and choose **View model docs** to inspect the cached model. See the [extension setup guide](vscode/README.md).
 
 ## Uninstall
 

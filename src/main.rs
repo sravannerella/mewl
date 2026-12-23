@@ -40,14 +40,13 @@ enum Command {
     Uninstall { binary: Option<PathBuf> },
     /// Create a starter Maven POM for a new project.
     Plan {
-        input: PathBuf,
+        input: Option<PathBuf>,
         #[arg(long, default_value = ".")]
         output: PathBuf,
     },
-    /// Resolve the project POM and cache its connector models.
+    /// Cache connector models from a YAML file or an existing Maven project.
     Prepare {
-        #[arg(default_value = ".")]
-        project: PathBuf,
+        input: Option<PathBuf>,
     },
     /// Download and cache a specific connector version.
     #[command(hide = true)]
@@ -55,8 +54,7 @@ enum Command {
     /// Install the dependencies declared by a Mule YAML application.
     #[command(alias = "fetch-all")]
     Install {
-        #[arg(default_value = "application.yaml")]
-        input: PathBuf,
+        input: Option<PathBuf>,
         #[arg(long)]
         stdin: bool,
     },
@@ -89,7 +87,7 @@ enum Command {
     },
     /// Validate YAML against the cached connector models.
     Validate {
-        input: PathBuf,
+        input: Option<PathBuf>,
         #[arg(long)]
         project: Option<PathBuf>,
         #[arg(long)]
@@ -106,7 +104,7 @@ enum Command {
     },
     /// Generate Mule project files in the current directory.
     Generate {
-        input: PathBuf,
+        input: Option<PathBuf>,
         #[arg(long)]
         prepared: Option<PathBuf>,
         #[arg(long, default_value = ".")]
@@ -968,6 +966,51 @@ fn inspect(jar: &Path, cache: &Path) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(&scan)?);
     Ok(())
 }
+fn first_yaml() -> Result<Option<PathBuf>> {
+    let mut first: Option<PathBuf> = None;
+    for entry in fs::read_dir(".")? {
+        let entry = entry?;
+        let path = PathBuf::from(entry.file_name());
+        let is_yaml = path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml")
+        });
+        if is_yaml && path.is_file() && first.as_ref().is_none_or(|current| path < *current) {
+            first = Some(path);
+        }
+    }
+    Ok(first)
+}
+
+fn yaml_input(input: Option<PathBuf>, stdin: bool) -> Result<PathBuf> {
+    if let Some(input) = input {
+        return Ok(input);
+    }
+    if let Some(input) = first_yaml()? {
+        return Ok(input);
+    }
+    if stdin {
+        return Ok(PathBuf::from("application.yaml"));
+    }
+    bail!("No .yaml or .yml file found in the current directory. Provide a file path or run mewl .")
+}
+
+fn prepare_input(input: Option<PathBuf>) -> Result<()> {
+    if let Some(input) = input {
+        return if input.is_dir() {
+            project::prepare(&input)
+        } else {
+            install(&input, false)
+        };
+    }
+    if let Some(input) = first_yaml()? {
+        return install(&input, false);
+    }
+    if Path::new("pom.xml").is_file() {
+        return project::prepare(Path::new("."));
+    }
+    bail!("No YAML file or pom.xml found in the current directory. Provide a file path or run mewl .")
+}
+
 fn input_project(input: &Path) -> Option<PathBuf> {
     let path = if input.is_absolute() {
         input.to_owned()
@@ -1102,6 +1145,7 @@ fn main() -> Result<()> {
 
         Command::Uninstall { binary } => uninstall::run(binary),
         Command::Plan { input, output } => {
+            let input = yaml_input(input, false)?;
             let app: App = load(&input)?;
             let assets = app.assets(input_base(&input))?;
             let pom = if let Some(pom) = declared_pom(&app, &assets)? {
@@ -1115,9 +1159,9 @@ fn main() -> Result<()> {
             println!("Starter POM at {}", output.join("pom.xml").display());
             Ok(())
         }
-        Command::Prepare { project } => project::prepare(&project),
+        Command::Prepare { input } => prepare_input(input),
         Command::Fetch { connector, version } => models::fetch(&connector, &version),
-        Command::Install { input, stdin } => install(&input, stdin),
+        Command::Install { input, stdin } => install(&yaml_input(input, stdin)?, stdin),
         Command::Model { project, stdin } => {
             #[derive(Deserialize)]
             struct EditorModel {
@@ -1142,6 +1186,7 @@ fn main() -> Result<()> {
             json,
             stdin,
         } => {
+            let input = yaml_input(input, stdin)?;
             let project = project.or_else(|| input_project(&input));
             lint::run(&input, project.as_deref(), json, stdin)
         }
@@ -1157,6 +1202,6 @@ fn main() -> Result<()> {
             input,
             prepared,
             output,
-        } => generate(&input, prepared.as_deref(), &output),
+        } => generate(&yaml_input(input, false)?, prepared.as_deref(), &output),
     }
 }

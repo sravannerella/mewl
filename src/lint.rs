@@ -568,9 +568,12 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
                 return Ok((diagnostics, 0));
             }
         };
-        let references = project
-            .map(|directory| project::references(directory, &app, &registry))
-            .transpose()?;
+        let references = match project {
+            Some(directory) if project::has_mule_xml(directory)? => {
+                Some(project::references(directory, &app, &registry)?)
+            }
+            _ => None,
+        };
         diagnostics.extend(validate(&app, &registry, references.as_ref()));
         if !diagnostics.is_empty() {
             return Ok((diagnostics, 0));
@@ -579,7 +582,7 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let compiled = if project.is_some() {
+        let compiled = if references.is_some() {
             super::render_application(&app, &registry, Map::new())
         } else {
             compile_validated(&app, &registry, base)

@@ -4,6 +4,8 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 
+pub(super) const DEFAULT_DIRECTORY: &str = ".mewl";
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub(super) enum File {
@@ -40,15 +42,20 @@ pub(super) fn load(
         };
         output.insert(name.clone(), bytes);
     }
-    let Some(folder) = folder else {
+    let defaulted = folder.is_none();
+    if defaulted && !embedded.is_empty() {
         return Ok(output);
-    };
+    }
+    let folder = folder.unwrap_or(DEFAULT_DIRECTORY);
     project::safe_relative(Path::new(folder))?;
     ensure!(
         !folder.contains(['\\', ':']),
         "Expected a relative project files directory"
     );
     let root = base.join(folder);
+    if defaulted && !root.exists() {
+        return Ok(output);
+    }
     if !root.is_dir() && folder == "starter.files" && !root.exists() {
         output
             .entry("src/main/resources/dw/healthcheck.dwl".into())
@@ -69,7 +76,24 @@ pub(super) fn load(
         "Project files directory escapes the YAML directory"
     );
     let mut paths = Vec::new();
-    project::walk(&root, &root, &mut paths)?;
+    if folder == DEFAULT_DIRECTORY {
+        ensure!(!fs::symlink_metadata(&root)?.is_symlink(), "Symlink refused: {}", root.display());
+        for entry in fs::read_dir(&root)? {
+            let entry = entry?;
+            if entry.file_name() == "cache" {
+                continue;
+            }
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                project::walk(&root, &entry.path(), &mut paths)?;
+            } else {
+                ensure!(kind.is_file(), "Unsupported file type: {}", entry.path().display());
+                paths.push(entry.path());
+            }
+        }
+    } else {
+        project::walk(&root, &root, &mut paths)?;
+    }
     for path in paths {
         let name = project::relative(&root, &path)?;
         validate_path(&name)?;

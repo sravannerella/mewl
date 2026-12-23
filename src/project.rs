@@ -472,7 +472,7 @@ fn project_files(project:&Path)->Result<Map<Vec<u8>>>{
 pub(super) fn mule_xml(name:&str)->bool{
     (name.starts_with("src/main/mule/")||name.starts_with("src/test/munit/"))&&name.ends_with(".xml")
 }
-fn snapshot(files: &Map<Vec<u8>>, assets: &str) -> Result<(Vec<u8>, usize)> {
+fn snapshot(files: &Map<Vec<u8>>) -> Result<(Vec<u8>, usize)> {
     let source_files = files.iter().map(|(name, bytes)| (name.clone(), digest(bytes))).collect();
     let mut xml_files = Map::new();
     for (name, bytes) in files.iter().filter(|(name, _)| mule_xml(name)) {
@@ -483,12 +483,13 @@ fn snapshot(files: &Map<Vec<u8>>, assets: &str) -> Result<(Vec<u8>, usize)> {
     ensure!(count != 0, "No Mule XML found");
     let manifest = Manifest {
         format: "mewl-roundtrip-v1".into(), source_files, xml_files,
-        project_files: Map::new(), project_files_dir: Some(assets.into()),
+        project_files: Map::new(), project_files_dir: Some(super::portable::DEFAULT_DIRECTORY.into()),
     };
     Ok((serde_yaml::to_string(&manifest)?.into_bytes(), count))
 }
 
-fn export_files(directory: &Path, name: &str, assets: &str, yaml: Vec<u8>, files: Map<Vec<u8>>) -> Result<()> {
+fn export_files(directory: &Path, name: &str, yaml: Vec<u8>, files: Map<Vec<u8>>) -> Result<()> {
+    let assets = super::portable::DEFAULT_DIRECTORY;
     let mut output = Map::from([(name.to_owned(), yaml)]);
     output.extend(files.into_iter().filter(|(name, _)| !mule_xml(name)).map(|(name, bytes)| (format!("{assets}/{name}"), bytes)));
     write_into(directory, output)
@@ -497,10 +498,10 @@ fn export_files(directory: &Path, name: &str, assets: &str, yaml: Vec<u8>, files
 pub(super) fn reverse(project: &Path, output: &Path) -> Result<()> {
     ensure!(!output.exists(), "Output already exists: {}", output.display());
     let name = output.file_name().and_then(|name| name.to_str()).context("Expected a YAML output filename")?;
-    let assets = format!("{name}.files");
+    let assets = super::portable::DEFAULT_DIRECTORY;
     let files = project_files(project)?;
-    let (yaml, count) = snapshot(&files, &assets)?;
-    export_files(super::input_base(output), name, &assets, yaml, files)?;
+    let (yaml, count) = snapshot(&files)?;
+    export_files(super::input_base(output), name, yaml, files)?;
     println!("Exported {count} XML documents and project assets in {assets}.");
     Ok(())
 }
@@ -548,28 +549,25 @@ pub(super) fn init(project: &Path, project_name: Option<&str>) -> Result<()> {
     prepare(&project)?;
     let files = project_files(&project)?;
     let registry = super::models::registry(Some(&project))?;
-    let (name, assets, yaml) = match super::import::application(&project, &files, &registry) {
+    let assets = super::portable::DEFAULT_DIRECTORY;
+    let (name, yaml) = match super::import::application(&project, &files, &registry) {
         Ok(mut app) => {
-            let mut name = "application.yaml";
-            let mut assets = "application.files";
             app.project_files_dir = Some(assets.into());
-            let mut yaml = serde_yaml::to_string(&app)?.into_bytes();
-            let target = project.join(name);
-            if target.exists() && fs::read(&target)? != yaml {
-                name = "application.imported.yaml";
-                assets = "application.imported.files";
-                app.project_files_dir = Some(assets.into());
-                yaml = serde_yaml::to_string(&app)?.into_bytes();
-            }
-            (name, assets, yaml)
+            let yaml = serde_yaml::to_string(&app)?.into_bytes();
+            let target = project.join("application.yaml");
+            let name = if target.exists() && fs::read(&target)? != yaml {
+                "application.imported.yaml"
+            } else {
+                "application.yaml"
+            };
+            (name, yaml)
         }
         Err(error) => {
             eprintln!("Using the structural YAML format to preserve the project: {error:#}");
-            let assets = "application.snapshot.files";
-            ("application.snapshot.yaml", assets, snapshot(&files, assets)?.0)
+            ("application.snapshot.yaml", snapshot(&files)?.0)
         }
     };
-    export_files(&project, name, assets, yaml, files)?;
+    export_files(&project, name, yaml, files)?;
     println!("Exported Mule YAML to {name} and project assets to {assets}");
     Ok(())
 }
