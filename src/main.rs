@@ -175,6 +175,19 @@ struct Parameter {
 struct Registry {
     modules: Map<Module>,
 }
+impl Registry {
+    fn alias_modules(&self, dependencies: &[DeclaredDependency]) -> BTreeSet<&str> {
+        self.modules.iter().filter(|(_, module)| {
+            dependencies.is_empty() || module.dependency.as_ref().is_none_or(|identity| {
+                dependencies.iter().any(|dependency| {
+                    dependency.group == identity.group && dependency.artifact == identity.artifact
+                        && dependency.version == identity.version
+                })
+            })
+        }).map(|(prefix, _)| prefix.as_str()).collect()
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Documentation {
@@ -191,7 +204,7 @@ impl Documentation {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "NodeInput")]
 struct Node {
     component: String,
     #[serde(default, rename = "fileName", skip_serializing_if = "Option::is_none")]
@@ -212,6 +225,58 @@ struct Node {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     text: Option<String>,
 }
+#[derive(Deserialize)]
+#[serde(remote = "Node", deny_unknown_fields)]
+struct ExpandedNode {
+    component: String,
+    #[serde(rename = "fileName")]
+    file_name: Option<String>,
+    description: Option<String>,
+    #[serde(default)]
+    documentation: Documentation,
+    #[serde(default, rename = "parameters", alias = "attrs")]
+    attrs: Map<String>,
+    #[serde(default)]
+    children: Vec<Node>,
+    text: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum NodeInput {
+    Expanded(#[serde(with = "ExpandedNode")] Node),
+    Bare(String),
+    Compact(Map<Option<Map<String>>>),
+}
+
+impl TryFrom<NodeInput> for Node {
+    type Error = String;
+
+    fn try_from(value: NodeInput) -> std::result::Result<Self, Self::Error> {
+        let (component, attrs) = match value {
+            NodeInput::Expanded(node) => return Ok(node),
+            NodeInput::Bare(component) => (component, Map::new()),
+            NodeInput::Compact(entries) if entries.len() == 1 => {
+                let (component, attrs) = entries.into_iter().next().unwrap();
+                if component == "component" {
+                    return Err("The component field must name a component".into());
+                }
+                (component, attrs.unwrap_or_default())
+            }
+            NodeInput::Compact(_) => return Err("Expected one component per shorthand entry".into()),
+        };
+        Ok(Self {
+            component,
+            file_name: None,
+            description: None,
+            documentation: Documentation::default(),
+            attrs,
+            children: Vec::new(),
+            text: None,
+        })
+    }
+}
+
 #[derive(Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum FlowKind {
@@ -1074,12 +1139,12 @@ fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> 
             output,
         );
     }
-    let app = serde_yaml::from_value(yaml).context("Invalid Mule application YAML")?;
+    let mut app = serde_yaml::from_value(yaml).context("Invalid Mule application YAML")?;
     match project {
         Some(project) if project::has_mule_xml(&project)? => {
             let registry = models::registry(source)?;
             let references = project::references(&project, &app, &registry)?;
-            lint::check(&app, &registry, Some(&references))?;
+            lint::check(&mut app, &registry, Some(&references))?;
             let files = render_application(&app, &registry, Map::new())?;
             let updated = project::update_xml(&project, files)?;
             println!("Updated {updated} Mule XML files in {}", project.display());
@@ -1099,7 +1164,7 @@ fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> 
         }
         _ => (models::registry(source)?, None),
     };
-    let mut files = lint::checked_compile(&app, &registry, input_base(input))?;
+    let mut files = lint::checked_compile(&mut app, &registry, input_base(input))?;
     let pom = match pom {
         Some(pom) => pom,
         None => starter_pom(&app, &registry, &files)?.into_bytes(),
@@ -1152,13 +1217,13 @@ fn main() -> Result<()> {
         Command::Uninstall { binary } => uninstall::run(binary),
         Command::Plan { input, output } => {
             let input = document_input(input, false)?;
-            let app: App = load(&input)?;
+            let mut app: App = load(&input)?;
             let assets = app.assets(input_base(&input))?;
             let pom = if let Some(pom) = declared_pom(&app, &assets)? {
                 pom
             } else {
                 let registry = models::registry(None)?;
-                let files = lint::checked_compile(&app, &registry, input_base(&input))?;
+                let files = lint::checked_compile(&mut app, &registry, input_base(&input))?;
                 starter_pom(&app, &registry, &files)?.into_bytes()
             };
             project::write_generated(&output, Map::from([("pom.xml".into(), pom)]))?;
@@ -1179,11 +1244,20 @@ fn main() -> Result<()> {
             } else {
                 None
             };
-            let registry = match editor {
-                Some(editor) => models::registry_for_dependencies(project.as_deref(), &editor.dependencies)?,
-                None => models::registry(project.as_deref())?,
+            let dependencies = editor.as_ref().map_or(&[][..], |editor| editor.dependencies.as_slice());
+            let registry = if editor.is_some() {
+                models::registry_for_dependencies(project.as_deref(), dependencies)?
+            } else {
+                models::registry(project.as_deref())?
             };
-            println!("{}", serde_json::to_string(&registry)?);
+            if dependencies.is_empty() {
+                println!("{}", serde_json::to_string(&registry)?);
+            } else {
+                println!("{}", serde_json::to_string(&serde_json::json!({
+                    "modules": registry.modules,
+                    "alias_modules": registry.alias_modules(dependencies),
+                }))?);
+            }
             Ok(())
         }
         Command::Validate {

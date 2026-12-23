@@ -97,7 +97,7 @@ pub(super) fn application(
     }
 
     app.configs = Configs::Grouped(configs);
-    let generated = lint::checked_compile(&app, registry, project)?;
+    let generated = lint::checked_compile(&mut app, registry, project)?;
     for (name, original) in files
         .iter()
         .filter(|(name, _)| name.starts_with("src/main/mule/"))

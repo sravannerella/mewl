@@ -513,8 +513,105 @@ fn validate(app: &App, registry: &Registry, existing: Option<&References>) -> Ve
     diagnostics
 }
 
-pub(super) fn check(app: &App, registry: &Registry, existing: Option<&References>) -> Result<()> {
-    let errors = validate(app, registry, existing);
+struct ComponentNames<'a> {
+    registry: &'a Registry,
+    alias_modules: BTreeSet<&'a str>,
+}
+
+impl ComponentNames<'_> {
+    fn resolve_node(&self, node: &mut Node, role: Role, parent: Option<&Rule>) -> Vec<Diagnostic> {
+        use Segment::{Index, Key};
+        if !node.component.contains(':') {
+            let name = &node.component;
+            let identifiers: Vec<String> = match parent {
+                Some(parent) => parent.children.iter().filter(|id| {
+                    id.split_once(':').is_some_and(|(_, local)| local == name)
+                }).cloned().collect(),
+                None => self.alias_modules.iter().filter_map(|prefix| {
+                    let definition = self.registry.modules[*prefix].components.get(name)?;
+                    (definition.role == role).then(|| format!("{prefix}:{name}"))
+                }).collect(),
+            };
+            match identifiers.as_slice() {
+                [qualified] => node.component.clone_from(qualified),
+                [] => return vec![Diagnostic::new(
+                    "unknown-component",
+                    format!("No {role:?} component named `{name}` here. Check the spelling or run mewl install."),
+                ).at(Key("component"))],
+                _ => return vec![Diagnostic::new(
+                    "ambiguous-component",
+                    format!("Component `{name}` is ambiguous. Use {}.", identifiers.join(" or ")),
+                ).at(Key("component"))],
+            }
+        }
+
+        let definition = parent.and_then(|parent| parent.children_by_element.get(&node.component))
+            .or_else(|| rule(self.registry, &node.component).ok());
+        let Some(definition) = definition else {
+            return Vec::new(); // Validation reports unknown qualified components.
+        };
+        node.children.iter_mut().enumerate().flat_map(|(index, child)| {
+            self.resolve_node(child, Role::Child, Some(definition)).into_iter()
+                .map(move |error| error.at(Index(index)).at(Key("children")))
+        }).collect()
+    }
+
+    fn resolve_flow(&self, flow: &mut super::Flow) -> Vec<Diagnostic> {
+        use Segment::{Index, Key};
+        let mut errors = Vec::new();
+        if let Some(source) = &mut flow.source {
+            errors.extend(self.resolve_node(source, Role::Source, None).into_iter()
+                .map(|error| error.at(Key("source"))));
+        }
+        let resolve_steps = |steps: &mut [Node]| -> Vec<Diagnostic> {
+            steps.iter_mut().enumerate().flat_map(|(index, node)| {
+                self.resolve_node(node, Role::Processor, None).into_iter()
+                    .map(move |error| error.at(Index(index)).at(Key("steps")))
+            }).collect()
+        };
+        errors.extend(resolve_steps(&mut flow.steps));
+        for (index, handler) in flow.on_error.iter_mut().enumerate() {
+            errors.extend(resolve_steps(&mut handler.steps).into_iter()
+                .map(|error| error.at(Index(index)).at(Key("on_error"))));
+        }
+        errors
+    }
+}
+
+fn resolve_names(app: &mut App, registry: &Registry) -> Vec<Diagnostic> {
+    use Segment::{Index, Key};
+    let names = ComponentNames { registry, alias_modules: registry.alias_modules(&app.dependencies) };
+    let (configs, grouped) = match &mut app.configs {
+        super::Configs::Grouped(file) => (&mut file.components, true),
+        super::Configs::Legacy(nodes) => (nodes, false),
+    };
+    let mut errors = Vec::new();
+    for (index, config) in configs.iter_mut().enumerate() {
+        errors.extend(names.resolve_node(config, Role::Config, None).into_iter().map(|error| {
+            let error = error.at(Index(index));
+            let error = if grouped { error.at(Key("components")) } else { error };
+            error.at(Key("configs"))
+        }));
+    }
+    for (index, flow) in app.flows.iter_mut().enumerate() {
+        errors.extend(names.resolve_flow(flow).into_iter()
+            .map(|error| error.at(Index(index)).at(Key("flows"))));
+    }
+    for (file_index, file) in app.files.iter_mut().enumerate() {
+        for (index, flow) in file.flows.iter_mut().enumerate() {
+            errors.extend(names.resolve_flow(flow).into_iter().map(|error| {
+                error.at(Index(index)).at(Key("flows")).at(Index(file_index)).at(Key("files"))
+            }));
+        }
+    }
+    errors
+}
+
+pub(super) fn check(app: &mut App, registry: &Registry, existing: Option<&References>) -> Result<()> {
+    let mut errors = resolve_names(app, registry);
+    if errors.is_empty() {
+        errors = validate(app, registry, existing);
+    }
     if !errors.is_empty() {
         bail!(
             "{}",
@@ -528,7 +625,7 @@ pub(super) fn check(app: &App, registry: &Registry, existing: Option<&References
     Ok(())
 }
 
-pub(super) fn checked_compile(app: &App, registry: &Registry, base: &Path) -> Result<Map<Vec<u8>>> {
+pub(super) fn checked_compile(app: &mut App, registry: &Registry, base: &Path) -> Result<Map<Vec<u8>>> {
     check(app, registry, None)?;
     compile_validated(app, registry, base)
 }
@@ -542,7 +639,7 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
         } else {
             fs::read(input)?
         };
-        let app: App = match serde_yaml::from_slice(&bytes) {
+        let mut app: App = match serde_yaml::from_slice(&bytes) {
             Ok(app) => app,
             Err(error) => {
                 let mut diagnostic = Diagnostic::new("invalid-yaml", error.to_string());
@@ -574,7 +671,12 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
             }
             _ => None,
         };
-        diagnostics.extend(validate(&app, &registry, references.as_ref()));
+        let names = resolve_names(&mut app, &registry);
+        if names.is_empty() {
+            diagnostics.extend(validate(&app, &registry, references.as_ref()));
+        } else {
+            diagnostics.extend(names);
+        }
         if !diagnostics.is_empty() {
             return Ok((diagnostics, 0));
         }

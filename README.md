@@ -56,10 +56,12 @@ files:
     flows:
       - name: greeting
         steps:
-          - component: core:logger
-            parameters:
-              message: Hello
+          - logger: { message: Hello }
 ```
+
+Short names work when a single component matches the position. For example, use `logger` in steps or `listener` as a source when the HTTP connector is declared. Mewl checks the parent component for nested children. If several components match, validation lists the qualified names to choose from.
+
+Use `- component: logger` for the expanded form, or `- logger: { message: Hello }` for shorthand. A component with no parameters can be written as `- logger`. Qualified names such as `core:logger` still work in either form.
 
 A flow can omit `source`. Use `kind: subflow` for a Mule subflow. Add an optional `description` to a flow, component, or error handler to emit `doc:description`.
 

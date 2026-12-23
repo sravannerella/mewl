@@ -10,7 +10,7 @@ Use **Format Document** in Mewl mode. Formatting uses two-space indentation and 
 
 ## Connector-aware editing
 
-Install the Mewl CLI and put `mewl` on PATH, or set `mewl.executable` to its full path. In a trusted workspace, the extension runs diagnostics as you edit. Hover over a component or parameter for model details. Press **Ctrl+Space** for component names, parameters, and allowed values. Standalone YAML uses the cached connector versions declared under `dependencies` with Mewl CLI 0.7.0 or newer.
+Install the Mewl CLI and put `mewl` on PATH, or set `mewl.executable` to its full path. In a trusted workspace, the extension runs diagnostics as you edit. Hover over a component or parameter for model details. Press **Ctrl+Space** for component names, parameters, and allowed values. Unique short names such as `logger` are available alongside qualified names like `core:logger`. Standalone YAML uses the cached connector versions declared under `dependencies` with Mewl CLI 0.7.0 or newer.
 
 Click the refresh icon in the Mewl editor toolbar or run **Mewl: Install Dependencies** from the Command Palette. Mewl installs dependencies from the open YAML and reruns diagnostics. Unresolved dependencies offer an **Install Mewl dependencies** Quick Fix. Maven errors appear in the Mewl output channel. Hover over a component or attribute and select **View model docs** to open the cached model.
 
