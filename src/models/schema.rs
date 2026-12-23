@@ -304,6 +304,9 @@ impl<'a, 'input> Schema<'a, 'input> {
                 .collect();
         }
         if !qualified.starts_with(&format!("{}:", self.prefix)) {
+            if let Some(children) = super::core_catalog().substitutions.get(&qualified) {
+                return children.iter().map(|name| (name.clone(), None)).collect();
+            }
             return if local(reference).starts_with("abstract-") {
                 vec![]
             } else {

@@ -7,6 +7,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::OnceLock,
     time::Duration,
 };
 
@@ -77,6 +78,10 @@ fn database(home: &Path) -> Result<Connection> {
             format INTEGER, prefix TEXT, group_id TEXT, artifact TEXT, version TEXT, sha TEXT,
             PRIMARY KEY (format, prefix)
         );
+        CREATE TABLE IF NOT EXISTS core_resolved_models (
+            format INTEGER, group_id TEXT, artifact TEXT, version TEXT, sha TEXT,
+            PRIMARY KEY (format, group_id, artifact, version, sha)
+        );
         CREATE TABLE IF NOT EXISTS resolved_dependencies (
             group_id TEXT, artifact TEXT, version TEXT, classifier TEXT,
             PRIMARY KEY (group_id, artifact, version, classifier)
@@ -87,13 +92,42 @@ fn database(home: &Path) -> Result<Connection> {
 
 fn cached(db: &Connection, key: &ModelKey) -> Result<Option<(String, Module)>> {
     let value = db.query_row(
-        "SELECT prefix, module FROM models WHERE format=? AND group_id=? AND artifact=? AND version=? AND sha=?",
+        "SELECT prefix, module, EXISTS(
+             SELECT 1 FROM core_resolved_models WHERE format=?1 AND group_id=?2 AND artifact=?3 AND version=?4 AND sha=?5
+         ) FROM models WHERE format=?1 AND group_id=?2 AND artifact=?3 AND version=?4 AND sha=?5",
         params![MODEL_FORMAT, key.group, key.artifact, key.version, key.sha],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?)),
     ).optional()?;
-    value
-        .map(|(prefix, module)| Ok((prefix, serde_json::from_str(&module)?)))
-        .transpose()
+    let Some((prefix, module, core_resolved)) = value else {
+        return Ok(None);
+    };
+    let module: Module = serde_json::from_str(&module)?;
+    if core_resolved {
+        return Ok(Some((prefix, module)));
+    }
+
+    let (raw_model, xsd): (String, String) = db.query_row(
+        "SELECT extension_model, xsd FROM models WHERE format=? AND group_id=? AND artifact=? AND version=? AND sha=?",
+        params![MODEL_FORMAT, key.group, key.artifact, key.version, key.sha],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let identity = module.dependency.context("Missing connector coordinates in cached model")?;
+    let (_, module) = schema::normalize(&serde_json::from_str(&raw_model)?, &xsd, identity, &key.sha)
+        .with_context(|| format!("Refresh model for {}:{}", key.artifact, key.version))?;
+    db.execute(
+        "UPDATE models SET module=? WHERE format=? AND group_id=? AND artifact=? AND version=? AND sha=?",
+        params![serde_json::to_string(&module)?, MODEL_FORMAT, key.group, key.artifact, key.version, key.sha],
+    )?;
+    mark_core_resolved(db, key)?;
+    Ok(Some((prefix, module)))
+}
+
+fn mark_core_resolved(db: &Connection, key: &ModelKey) -> Result<()> {
+    db.execute(
+        "INSERT OR IGNORE INTO core_resolved_models VALUES (?, ?, ?, ?, ?)",
+        params![MODEL_FORMAT, key.group, key.artifact, key.version, key.sha],
+    )?;
+    Ok(())
 }
 
 fn select(db: &Connection, key: &ModelKey, prefix: &str, replace: bool) -> Result<()> {
@@ -118,6 +152,21 @@ fn select(db: &Connection, key: &ModelKey, prefix: &str, replace: bool) -> Resul
     Ok(())
 }
 
+#[derive(Deserialize)]
+struct CoreCatalog {
+    components: Map<Rule>,
+    substitutions: Map<Vec<String>>,
+}
+
+fn core_catalog() -> &'static CoreCatalog {
+    static CATALOG: OnceLock<CoreCatalog> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        // Projected from the Mule Runtime 4.7.4 core schema, which also drives the model loader.
+        serde_json::from_str(include_str!("models/core-elements.json"))
+            .expect("Bundled Mule core catalog must be valid")
+    })
+}
+
 fn builtins() -> Registry {
     let rule = |role, required: &[&str], optional: &[&str], children: &[&str]| Rule {
         role,
@@ -130,17 +179,16 @@ fn builtins() -> Registry {
         allowed_config_types: vec![],
         allows_text: false,
     };
-    let mut logger = rule(Role::Processor, &[], &["message", "level", "category"], &[]);
-    logger.parameters.insert(
+    let mut core = core_catalog().components.clone();
+    core.get_mut("logger").expect("Mule core logger").parameters.insert(
         "level".into(),
         super::Parameter {
-            choices: ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"]
-                .map(str::to_owned)
-                .to_vec(),
+            choices: ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"].map(str::to_owned).to_vec(),
             default: Some("INFO".into()),
             ..Default::default()
         },
     );
+    core.get_mut("set-payload").expect("Mule core set-payload").optional.push("mimeType".into());
     let module = |namespace: &str, filename, components| Module {
         namespace: namespace.into(),
         schema: format!("{namespace}/current/{filename}"),
@@ -178,28 +226,7 @@ fn builtins() -> Registry {
     );
     Registry {
         modules: Map::from([
-            (
-                "core".into(),
-                module(
-                    CORE,
-                    "mule.xsd",
-                    Map::from([
-                        ("logger".into(), logger),
-                        (
-                            "configuration-properties".into(),
-                            rule(Role::Config, &["file"], &["encoding"], &[]),
-                        ),
-                        (
-                            "flow-ref".into(),
-                            rule(Role::Processor, &["name"], &["target", "targetValue"], &[]),
-                        ),
-                        (
-                            "set-payload".into(),
-                            rule(Role::Processor, &["value"], &["mimeType", "encoding"], &[]),
-                        ),
-                    ]),
-                ),
-            ),
+            ("core".into(), module(CORE, "mule.xsd", core)),
             (
                 "tls".into(),
                 module(
@@ -340,15 +367,21 @@ pub(super) fn registry_for_dependencies(
         registry
             .modules
             .retain(|_, module| !module.dependency.as_ref().is_some_and(same_artifact));
-        let model = db.query_row(
-            "SELECT prefix, module FROM models WHERE format=? AND group_id=? AND artifact=? AND version=? ORDER BY sha LIMIT 1",
+        let sha: Option<String> = db.query_row(
+            "SELECT sha FROM models WHERE format=? AND group_id=? AND artifact=? AND version=? ORDER BY sha LIMIT 1",
             params![MODEL_FORMAT, dependency.group, dependency.artifact, dependency.version],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            |row| row.get(0),
         ).optional()?;
-        if let Some((prefix, module)) = model {
-            registry
-                .modules
-                .insert(prefix, serde_json::from_str(&module)?);
+        if let Some(sha) = sha {
+            let key = ModelKey {
+                group: dependency.group.clone(),
+                artifact: dependency.artifact.clone(),
+                version: dependency.version.clone(),
+                sha,
+            };
+            if let Some((prefix, module)) = cached(&db, &key)? {
+                registry.modules.insert(prefix, module);
+            }
         }
     }
     Ok(registry)
@@ -646,6 +679,7 @@ pub(super) fn cache_dependencies(
                     xsd
                 ],
             )?;
+            mark_core_resolved(&transaction, key)?;
             prefix
         };
         select(&transaction, key, &prefix, requested(key))?;

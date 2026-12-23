@@ -375,15 +375,83 @@ function completionItem(label, kind, position, replacement, detail, documentatio
   return item;
 }
 
+function childCompletion(name, parent, model, position, replacement, line, context = {}) {
+  const item = completionItem(name, vscode.CompletionItemKind.Class, position, replacement, "Child component");
+  const rule = componentRule(model, name, parent);
+  const prefix = context.bare ? `${line.endsWith("-") ? " " : ""}component: ` : "";
+  if (context.bare && replacement) {
+    item.filterText = prefix + name;
+  }
+  if (!rule || context.trailingText) {
+    item.insertText = prefix + name;
+    return item;
+  }
+
+  const indentation = /^\s*-/.test(line) ? "  " : "";
+  const snippet = new vscode.SnippetString().appendText(prefix + name);
+  appendChildFields(snippet, rule, model, indentation, context.map, new Set([name]));
+  item.insertText = snippet;
+  return item;
+}
+
+function appendChildFields(snippet, rule, model, indentation, map, stack) {
+  if (!map?.has("parameters") && !map?.has("attrs")) {
+    if (rule.required.length) {
+      snippet.appendText(`\n${indentation}parameters:`);
+      for (const field of rule.required) {
+        const parameter = rule.parameters?.[field];
+        snippet.appendText(`\n${indentation}  ${field}: "`);
+        snippet.appendPlaceholder(parameter?.default ?? parameter?.choices?.[0] ?? "");
+        snippet.appendText('"');
+      }
+    } else if (rule.optional.length) {
+      snippet.appendText(`\n${indentation}# parameters:`);
+    }
+    for (const field of rule.optional) {
+      const value = rule.parameters?.[field]?.default;
+      const suggested = value == null ? "" : ` ${JSON.stringify(value)}`;
+      snippet.appendText(`\n${indentation}  # ${field}:${suggested}`);
+    }
+  }
+  if (map?.has("children") || !rule.children?.length) {
+    return;
+  }
+  const required = new Set(rule.required_children ?? []);
+  snippet.appendText(`\n${indentation}${required.size ? "" : "# "}children:`);
+  for (const child of rule.children) {
+    snippet.appendText(`\n${indentation}  ${required.has(child) ? "" : "# "}- component: ${child}`);
+    const nested = required.has(child) && !stack.has(child) && componentRule(model, child, rule);
+    if (nested) {
+      stack.add(child);
+      appendChildFields(snippet, nested, model, indentation + "    ", undefined, stack);
+      stack.delete(child);
+    }
+  }
+}
+
 function completions(document, position, model) {
   const source = document.getText();
   const yaml = parseDocument(source);
   const cursor = document.offsetAt(position);
-  const line = document.lineAt(position.line).text.slice(0, position.character);
+  const fullLine = document.lineAt(position.line).text;
+  const line = fullLine.slice(0, position.character);
+  const trailingText = fullLine.slice(position.character).trim();
   const indent = line.match(/^\s*/)[0].length;
   const activeField = line.trim().match(/^(?:-\s*)?([\w.-]+):\s*(.*)$/);
+  const bareEntry = line.match(/^\s*-\s*((?:comp\w*)?)$/);
+  let childList;
   let context;
   visit(yaml, {
+    Pair(_key, pair, parents) {
+      if (!bareEntry || pair.key?.value !== "children" || !pair.value?.range) {
+        return;
+      }
+      const [start, , end] = pair.value.range;
+      if (indent === document.positionAt(start).character && cursor >= start &&
+          (cursor <= end || !source.slice(end, cursor - line.trim().length).trim())) {
+        childList = parentRule(model, ancestorComponents(parents));
+      }
+    },
     Map(_key, map, parents) {
       const component = map.items.find(pair => pair.key?.value === "component");
       if (!component?.key?.range || component.key.range[0] > cursor) {
@@ -420,6 +488,11 @@ function completions(document, position, model) {
   });
 
   const kinds = vscode.CompletionItemKind;
+  if (childList && bareEntry) {
+    return childList.children.map(name => childCompletion(
+      name, childList, model, position, bareEntry[1], line, { bare: true, trailingText },
+    ));
+  }
   const configs = yaml.get("configs", true);
   const configList = isMap(configs) ? configs.get("components", true) : configs;
   const configEntry = line.match(/^\s*-\s*((?:comp\w*)?)$/);
@@ -462,6 +535,11 @@ function completions(document, position, model) {
       : Object.entries(model.modules).flatMap(([prefix, module]) =>
         Object.entries(module.components).filter(([, rule]) => !role || rule.role === role)
           .map(([name]) => `${prefix}:${name}`));
+    if (role === "child") {
+      return names.map(name => childCompletion(name, context.parentRule, model, position, activeField[2], line, {
+        map: context.map, trailingText,
+      }));
+    }
     return names.map(name => completionItem(name, kinds.Class, position, activeField[2], role));
   }
   if (!context) {

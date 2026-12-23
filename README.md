@@ -1,6 +1,6 @@
 # Mewl
 
-Mewl generates Mule XML from YAML. The CLI and VS Code extension share connector models stored in a local SQLite database.
+Mewl generates Mule XML from YAML. The CLI and VS Code extension use the bundled Mule Core model and connector models stored in a local SQLite database.
 
 ## Install
 
