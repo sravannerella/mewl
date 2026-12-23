@@ -1,0 +1,46 @@
+# Mewl CLI reference
+
+Run commands from the Mule project directory. Use `mewl --version` to check the installed CLI and `mewl help <command>` to see its exact arguments. For commands that accept an optional input file, pass the project’s `.mewl` path explicitly when multiple files are present. With no input, Mewl chooses the first `.mewl` file alphabetically, then checks for `.yaml` and `.yml` files.
+
+Maven and JDK 17 or newer are needed to resolve connector dependencies and load their models. Set `MEWL_HOME` to select the connector cache and nickname database. Mewl prints the database path after installation.
+
+## Generate or update a project
+
+1. Run `mewl . --name order-api` to start a project, or run `mewl .` beside an existing project's `pom.xml` and `src/main/mule` to import its flows.
+2. Edit `order-api.mewl` and its referenced resources. Keep the project's pinned connector versions unless the change requires a different version.
+3. Run `mewl install order-api.mewl` when dependencies are new or changed. Read the models with `mewl model --stdin < order-api.mewl` before using unfamiliar components.
+4. Run `mewl validate order-api.mewl --json` and fix the reported diagnostics. Then run `mewl generate order-api.mewl` and review the XML, POM, and resource changes.
+
+| Command | When to use it |
+| --- | --- |
+| `mewl . --name order-api --with-config` | Create a starter and its configuration. Add `--with-api RAML` or `--with-api OAS` for APIKit, `--with-deps <refs>` for comma-separated dependencies, or `--output <dir>` for another directory. |
+| `mewl . --output projects --project "api with http" --project "worker=jobs/worker"` | Start multiple projects. Repeat `--project` using `NAME[=PATH][ with CONNECTOR[,CONNECTOR...]]`. |
+| `mewl plan order-api.mewl --output staging` | Write a starter POM independently of Mule XML generation. |
+| `mewl validate order-api.mewl --json` | Check the authoring file and print machine-readable diagnostics. Add `--project <dir>` to use prepared project context. Use `--stdin` with the logical input path to validate unsaved content. |
+| `mewl generate order-api.mewl` | Generate or update the project. Run it from the Mule project root for in-place updates. Use `--output <dir>` for another destination and `--prepared <project-dir>` to use an existing Maven project as the source. |
+| `mewl generate --output projects --project api --project worker=jobs/worker` | Generate the initialized projects under a shared directory. |
+| `mewl sync-properties order-api.mewl` | Add missing property references as blank keys in `common.yaml`. Review the file after synchronization. |
+
+## Manage dependencies and models
+
+| Command | When to use it |
+| --- | --- |
+| `mewl add-deps http:1.10.3,vm order-api.mewl` | Add or update dependency declarations using nicknames, explicit versions, or full Maven coordinates. |
+| `mewl install order-api.mewl` | Download declared dependencies and cache connector models. The alias `fetch-all` behaves the same. Use `--stdin` with the logical input path to install from unsaved content. |
+| `mewl prepare .` | Resolve dependencies from a Maven project directory and record its connector models. Pass a `.mewl` file to install from its declarations. With no argument, Mewl uses the authoring file if present. |
+| `mewl model --stdin < order-api.mewl` | Read cached models for the exact versions declared in the input. Run `mewl model --project .` to read models from a prepared Maven project, or `mewl model` for the locally selected models. |
+| `mewl inspect connector.jar --cache .mewl/cache` | Inspect a local connector JAR and write its scan report to a cache directory. |
+| `mewl remember my-http org.mule.connectors:mule-http-connector:1.10.3` | Save or update a nickname for a pinned Maven coordinate in the local cache. |
+| `mewl nicknames --json` | List saved nicknames and their Maven coordinates. Omit `--json` for text output. |
+| `mewl forget my-http` | Remove a saved nickname. |
+
+## Export, restore, and maintain
+
+| Command | When to use it |
+| --- | --- |
+| `mewl reverse . --output snapshots/backup.mewl` | Create a structural snapshot of an existing project and export its assets alongside the snapshot. |
+| `mewl restore . snapshots/backup.mewl --output restored` | Restore the snapshot against its original, unchanged project. Run `mewl prepare .` first and use a new output directory. |
+| `mewl uninstall [binary]` | Remove the running prebuilt binary or the specified older binary. Use `cargo uninstall mewl` for a Cargo install. |
+| `mewl help <command>` | Print usage, supported flags, and accepted values for the installed version. |
+
+For older scripts, `mewl fetch <connector> <version>` caches one pinned connector, and `mewl emit <file> --project <dir>` generates into an existing project. Use `install` and `generate` for the project workflow.

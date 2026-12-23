@@ -26,7 +26,11 @@ const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const XSD: &str = "http://www.w3.org/2001/XMLSchema";
 
 #[derive(Parser)]
-#[command(version, about = "Generate Mule XML from YAML")]
+#[command(
+    version,
+    about = "Generate Mule XML from YAML",
+    after_help = "Typical workflow: mewl . → mewl install → mewl validate --json → mewl generate\nUse 'mewl help <command>' for the options of a specific command.\nCLI reference: https://github.com/sravannerella/mule-rusty/blob/main/docs/cli.md"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

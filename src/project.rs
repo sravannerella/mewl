@@ -737,7 +737,11 @@ pub(super) fn starter(name: &str) -> Result<(App, Map<Vec<u8>>)> {
 pub(super) fn add_agent_guides(project: &Path, files: &mut Map<Vec<u8>>) -> Result<()> {
     for (name, content) in [
         ("AGENT.md", include_bytes!("templates/AGENT.md").as_slice()),
-        ("AGENTS.md", b"# Project guidance\n\nRead and follow [AGENT.md](AGENT.md) for working on this Mewl project.\n".as_slice()),
+        ("AGENTS.md", concat!(
+            "# Project guidance\n\nRead [AGENT.md](AGENT.md) for this project’s authoring rules. ",
+            "Use the workflow below to validate and generate Mule XML.\n\n",
+            include_str!("../docs/cli.md"),
+        ).as_bytes()),
     ] {
         match fs::symlink_metadata(project.join(name)) {
             Ok(_) => {}
