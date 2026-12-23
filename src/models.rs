@@ -78,7 +78,7 @@ fn database(home: &Path) -> Result<Connection> {
             format INTEGER, prefix TEXT, group_id TEXT, artifact TEXT, version TEXT, sha TEXT,
             PRIMARY KEY (format, prefix)
         );
-        CREATE TABLE IF NOT EXISTS core_resolved_models (
+        CREATE TABLE IF NOT EXISTS typed_core_resolved_models (
             format INTEGER, group_id TEXT, artifact TEXT, version TEXT, sha TEXT,
             PRIMARY KEY (format, group_id, artifact, version, sha)
         );
@@ -97,7 +97,7 @@ fn database(home: &Path) -> Result<Connection> {
 fn cached(db: &Connection, key: &ModelKey) -> Result<Option<(String, Module)>> {
     let value = db.query_row(
         "SELECT prefix, module, EXISTS(
-             SELECT 1 FROM core_resolved_models WHERE format=?1 AND group_id=?2 AND artifact=?3 AND version=?4 AND sha=?5
+             SELECT 1 FROM typed_core_resolved_models WHERE format=?1 AND group_id=?2 AND artifact=?3 AND version=?4 AND sha=?5
          ) FROM models WHERE format=?1 AND group_id=?2 AND artifact=?3 AND version=?4 AND sha=?5",
         params![MODEL_FORMAT, key.group, key.artifact, key.version, key.sha],
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?)),
@@ -128,7 +128,7 @@ fn cached(db: &Connection, key: &ModelKey) -> Result<Option<(String, Module)>> {
 
 fn mark_core_resolved(db: &Connection, key: &ModelKey) -> Result<()> {
     db.execute(
-        "INSERT OR IGNORE INTO core_resolved_models VALUES (?, ?, ?, ?, ?)",
+        "INSERT OR IGNORE INTO typed_core_resolved_models VALUES (?, ?, ?, ?, ?)",
         params![MODEL_FORMAT, key.group, key.artifact, key.version, key.sha],
     )?;
     Ok(())
@@ -233,9 +233,31 @@ fn builtins() -> Registry {
             ..Default::default()
         },
     );
+    let api = super::authoring::component("api-gateway:autodiscovery").expect("API Autodiscovery schema");
+    let mut autodiscovery = rule(Role::Config, &[], &[], &[]);
+    autodiscovery.required = api.required.clone();
+    for (name, field) in &api.properties {
+        if !api.required.contains(name) {
+            autodiscovery.optional.push(name.clone());
+        }
+        autodiscovery.parameters.insert(name.clone(), super::Parameter {
+            choices: field.choices.clone(),
+            description: Some(field.description.clone()),
+            value_type: Some(field.value_type.clone()),
+            ..Default::default()
+        });
+    }
     Registry {
         modules: Map::from([
             ("core".into(), module(CORE, "mule.xsd", core)),
+            (
+                "api-gateway".into(),
+                module(
+                    "http://www.mulesoft.org/schema/mule/api-gateway",
+                    "mule-api-gateway.xsd",
+                    Map::from([("autodiscovery".into(), autodiscovery)]),
+                ),
+            ),
             (
                 "tls".into(),
                 module(

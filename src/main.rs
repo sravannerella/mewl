@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod authoring;
 mod batch;
 mod import;
 mod lint;
@@ -190,6 +191,8 @@ struct Parameter {
     description: Option<String>,
     #[serde(default)]
     literal_only: bool,
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    value_type: Option<String>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -239,7 +242,12 @@ impl Serialize for Node {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry(self.component.strip_prefix("core:").unwrap_or(&self.component), &self.attrs)?;
+        let folded = authoring::fold(self);
+        if let Some((name, body)) = &folded {
+            map.serialize_entry(name, body)?;
+        } else {
+            map.serialize_entry(self.component.strip_prefix("core:").unwrap_or(&self.component), &self.attrs)?;
+        }
         if let Some(name) = &self.file_name {
             map.serialize_entry("fileName", name)?;
         }
@@ -249,7 +257,7 @@ impl Serialize for Node {
         if !self.documentation.is_empty() {
             map.serialize_entry("documentation", &self.documentation)?;
         }
-        if !self.children.is_empty() {
+        if folded.is_none() && !self.children.is_empty() {
             map.serialize_entry("children", &self.children)?;
         }
         if let Some(text) = &self.text {
@@ -276,15 +284,8 @@ impl<'de> Deserialize<'de> for Node {
                 if matches!(component.as_str(), "component" | "parameters" | "attrs" | "children" | "text" | "description" | "documentation" | "fileName") {
                     return Err(Error::custom("Start with the component name as the key, for example logger: { message: Hello }"));
                 }
-                let mut node = Node {
-                    component,
-                    attrs: map.next_value::<Option<Map<String>>>()?.unwrap_or_default(),
-                    file_name: None,
-                    description: None,
-                    documentation: Documentation::default(),
-                    children: Vec::new(),
-                    text: None,
-                };
+                let body = map.next_value::<Option<Map<serde_yaml::Value>>>()?.unwrap_or_default();
+                let mut node = authoring::lower(component, body).map_err(Error::custom)?;
                 let mut seen = BTreeSet::new();
                 while let Some(key) = map.next_key::<String>()? {
                     if !seen.insert(key.clone()) {
@@ -294,7 +295,8 @@ impl<'de> Deserialize<'de> for Node {
                         "fileName" => node.file_name = map.next_value()?,
                         "description" => node.description = map.next_value()?,
                         "documentation" => node.documentation = map.next_value()?,
-                        "children" => node.children = map.next_value()?,
+                        "children" if node.children.is_empty() => node.children = map.next_value()?,
+                        "children" => return Err(Error::custom("Use shorthand fields or children on this component, not both")),
                         "text" => node.text = map.next_value()?,
                         _ => return Err(Error::unknown_field(&key, &["fileName", "description", "documentation", "children", "text"])),
                     }
@@ -314,6 +316,12 @@ enum FlowKind {
     Flow,
     Subflow,
 }
+impl FlowKind {
+    fn is_flow(&self) -> bool {
+        *self == Self::Flow
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Flow {
@@ -322,7 +330,7 @@ struct Flow {
     description: Option<String>,
     #[serde(default, skip_serializing_if = "Documentation::is_empty")]
     documentation: Documentation,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "FlowKind::is_flow")]
     kind: FlowKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<Node>,
@@ -535,7 +543,7 @@ impl Configs {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct App {
-    #[serde(default = "default_format_version")]
+    #[serde(default = "default_format_version", skip_serializing_if = "is_default_format_version")]
     format_version: u32,
     name: String,
     group: String,
@@ -614,6 +622,10 @@ fn rule<'a>(reg: &'a Registry, id: &str) -> Result<&'a Rule> {
         .and_then(|m| m.components.get(n))
         .ok_or_else(|| anyhow!("Unknown component: {id}"))
 }
+fn is_default_format_version(version: &u32) -> bool {
+    *version == default_format_version()
+}
+
 fn default_format_version() -> u32 {
     1
 }

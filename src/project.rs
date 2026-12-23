@@ -540,8 +540,30 @@ pub(super) fn add_starter_config(app: &mut App, files: &mut Map<Vec<u8>>) -> Res
     let super::Configs::Grouped(configs) = &mut app.configs else {
         bail!("Expected grouped starter configuration");
     };
-    configs.components.push(serde_yaml::from_str("configuration-properties: { file: config/common.yaml }")?);
-    files.insert("resources/config/common.yaml".into(), b"application:\n  environment: local\n".to_vec());
+    configs.components.insert(0, serde_yaml::from_str("configuration-properties: { file: config/common.yaml }")?);
+    let mut http = false;
+    for config in &mut configs.components {
+        for child in &mut config.children {
+            if child.component == "http:listener-connection" {
+                child.attrs.insert("host".into(), "${http.host}".into());
+                child.attrs.insert("port".into(), "${http.port}".into());
+                http = true;
+            }
+        }
+    }
+    if http {
+        for source in app.files.iter_mut().flat_map(|file| &mut file.flows).filter_map(|flow| flow.source.as_mut()) {
+            if source.component == "http:listener" {
+                source.attrs.insert("path".into(), "${http.path}".into());
+            }
+        }
+    }
+    let common = if http {
+        "http:\n  host: localhost\n  port: \"8081\"\n  path: /health\n"
+    } else {
+        "application:\n  environment: local\n"
+    };
+    files.insert("resources/config/common.yaml".into(), common.as_bytes().to_vec());
     Ok(())
 }
 

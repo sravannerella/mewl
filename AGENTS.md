@@ -5,19 +5,17 @@ Use a project-named `.mewl` file when creating a Mule application or changing fl
 ## Write flows
 
 - Declare connectors with a pinned `group:artifact:version`. Reuse the versions from an existing project's POM.
-- Use the component name as the first key and place its attributes in that key's mapping. Use `{}` for an empty mapping. Core names such as `logger` can be bare. Qualify connector and Enterprise Edition names, such as `http:listener` and `ee:transform`.
+- Use the component name as the first key and place its attributes in that key's mapping. Use `{}` for an empty mapping. Core names such as `logger` can be bare. Qualify connector names such as `http:listener`. Use the `transform` shorthand for Enterprise Edition DataWeave transforms.
 - Put `children`, `description`, `documentation`, and `text` beside the component key. Use `files` to select the XML paths under `src/main/mule`.
-- Put DataWeave files under `resources/` and reference them with `resource` inside the transform. Use `text: |` for inline DataWeave. For example
+- Put DataWeave files under `resources/` and use paths such as `dw/order.dwl` in `transform.payload`, `transform.attributes`, or `transform.variables`. A script can also use an inline `{ text: ... }` mapping.
 
 ```yaml
 steps:
   - logger: { message: Processing order }
-  - ee:transform: {}
-    children:
-      - ee:message: {}
-        children:
-          - ee:set-payload: { resource: dw/order.dwl }
+  - transform: { payload: dw/order.dwl }
 ```
+
+Use `when` and `otherwise` on Choice, `routes` on Scatter-Gather, and `steps` on processor scopes. For managed APIs, configure `api-gateway:autodiscovery` with an API Manager instance ID and a real flow reference.
 
 ## Generate and verify
 
@@ -26,4 +24,4 @@ steps:
 3. Run `mewl validate order-api.mewl --json` and fix diagnostics before running `mewl generate order-api.mewl`.
 4. Review the generated XML paths and dependency versions. Keep unrelated project files outside the change.
 
-For repository work, update the CLI and extension together when changing the Mewl syntax. Exclude generated `target/` and `node_modules/` directories from commits.
+For repository work, update the shared authoring schema in `vscode/mewl-schema.json` when changing Mewl syntax, IntelliSense, or hover help. Exclude generated `target/` and `node_modules/` directories from commits.

@@ -1,0 +1,92 @@
+{
+  "root": {
+    "format_version": { "type": "Number", "description": "Version of the Mewl document format." },
+    "name": { "type": "String", "description": "Maven artifact ID and project name." },
+    "group": { "type": "String", "description": "Maven group ID." },
+    "version": { "type": "String", "description": "Maven project version." },
+    "dependencies": { "type": "Array", "description": "Pinned Maven coordinates for the connectors available to this application." },
+    "configs": { "type": "Object", "description": "Named global connector and runtime configurations shared by flows." },
+    "files": { "type": "Array", "description": "Groups flows and configurations into generated Mule XML files." },
+    "flows": { "type": "Array", "description": "Flows written to the default application.xml." },
+    "resources": { "type": "Array", "description": "Additional files copied to src/main/resources." },
+    "properties": { "type": "Array", "description": "Additional property files copied to src/main/resources." },
+    "project_files_dir": { "type": "String", "description": "Directory containing portable project assets." },
+    "project_files": { "type": "Object", "description": "Embedded portable project assets." }
+  },
+  "configs": {
+    "fileName": { "type": "String", "description": "Relative XML output path under src/main/mule. Global configurations default to global.xml." },
+    "components": { "type": "Array", "description": "The global configuration components to write in this file." }
+  },
+  "flow": {
+    "kind": { "type": "String", "description": "A flow can have a source and error handling. A subflow contains reusable steps.", "choices": ["flow", "subflow"] }
+  },
+  "branch": {
+    "expression": { "type": "String", "description": "DataWeave expression that selects this Choice branch." },
+    "steps": { "type": "Array", "description": "Processors to run when the expression matches." }
+  },
+  "components": {
+    "ee:transform": {
+      "alias": "transform",
+      "properties": {
+        "payload": { "type": "String or Object", "format": "dataweave", "description": "DataWeave file under resources, or an object with inline text for the new payload." },
+        "attributes": { "type": "String or Object", "format": "dataweave", "description": "DataWeave file under resources, or an object with inline text for the new message attributes." },
+        "variables": { "type": "Object", "format": "dataweave-map", "description": "Maps each variable name to a DataWeave file or inline script." }
+      }
+    },
+    "http:listener-config": {
+      "properties": {
+        "connection": { "type": "Object", "component": "http:listener-connection", "description": "HTTP listener host, port, and connection options." }
+      }
+    },
+    "core:choice": {
+      "properties": {
+        "when": { "type": "Array", "format": "branches", "description": "Ordered conditional branches, each with an expression and steps." },
+        "otherwise": { "type": "Array", "format": "steps", "description": "Steps to run when no branch expression matches." }
+      }
+    },
+    "core:scatter-gather": {
+      "properties": {
+        "routes": { "type": "Array", "format": "routes", "description": "Two or more parallel routes. Each route is an array of steps." }
+      }
+    },
+    "core:first-successful": {
+      "properties": {
+        "routes": { "type": "Array", "format": "routes", "description": "Routes to try in order until one succeeds." }
+      }
+    },
+    "core:round-robin": {
+      "properties": {
+        "routes": { "type": "Array", "format": "routes", "description": "Routes selected in rotation." }
+      }
+    },
+    "core:try": {
+      "properties": {
+        "steps": { "type": "Array", "format": "steps", "description": "Processors to run in the Try scope." }
+      }
+    },
+    "core:foreach": {
+      "properties": {
+        "steps": { "type": "Array", "format": "steps", "description": "Processors to run for each item." }
+      }
+    },
+    "core:async": {
+      "properties": {
+        "steps": { "type": "Array", "format": "steps", "description": "Processors to run asynchronously." }
+      }
+    },
+    "core:until-successful": {
+      "properties": {
+        "steps": { "type": "Array", "format": "steps", "description": "Processors to retry until the scope succeeds." }
+      }
+    },
+    "api-gateway:autodiscovery": {
+      "role": "config",
+      "required": ["apiId", "flowRef"],
+      "properties": {
+        "apiId": { "type": "Number", "description": "API Manager instance ID. Accepts a property reference." },
+        "flowRef": { "type": "String", "format": "flow-name", "description": "Name of the Mule flow managed by API Autodiscovery." },
+        "ignoreBasePath": { "type": "Boolean", "description": "Ignore the base path when applying API policies.", "choices": ["true", "false"] }
+      }
+    }
+  }
+}

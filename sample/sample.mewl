@@ -1,36 +1,18 @@
-format_version: 1
 name: sample
 group: com.example
 version: "1.0.0"
-
 dependencies:
   - org.mule.connectors:mule-http-connector:1.10.3
-
 configs:
-  fileName: global.xml
   components:
-    - http:listener-config: { name: health-http }
-      description: Serve the health endpoint on port 8081.
-      children:
-        - http:listener-connection: { host: localhost, port: "8081" }
-
+    - http:listener-config:
+        name: health-http
+        connection: { host: localhost, port: "8081" }
 files:
   - fileName: sample.xml
     flows:
       - name: sample
-        description: Receive health check requests.
         source:
           http:listener: { config-ref: health-http, path: /health }
         steps:
-          - flow-ref: { name: health-implementation }
-
-  - fileName: implementation/get-health.xml
-    flows:
-      - name: health-implementation
-        description: Return the application's health status.
-        steps:
-          - ee:transform: {}
-            children:
-              - ee:message: {}
-                children:
-                  - ee:set-payload: { resource: dw/health-check.dwl }
+          - transform: { payload: dw/health-check.dwl }

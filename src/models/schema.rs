@@ -33,6 +33,16 @@ fn local(qname: &str) -> &str {
     qname.rsplit(':').next().unwrap_or(qname)
 }
 
+fn display_type(kind: &str) -> &'static str {
+    let kind = local(kind).to_ascii_lowercase();
+    if kind.ends_with("boolean") { "Boolean" }
+    else if ["int", "integer", "long", "short", "byte", "number", "decimal", "double", "float"]
+        .iter().any(|suffix| kind.ends_with(suffix)) { "Number" }
+    else if ["list", "array", "collection"].iter().any(|suffix| kind.ends_with(suffix)) { "Array" }
+    else if ["map", "object"].iter().any(|suffix| kind.ends_with(suffix)) { "Object" }
+    else { "String" }
+}
+
 fn dsl_name(name: &str) -> String {
     let mut formatted = String::new();
     let mut lower = false;
@@ -220,6 +230,7 @@ impl<'a, 'input> Schema<'a, 'input> {
                     .map(str::to_owned),
                 description,
                 literal_only: !local(kind).to_ascii_lowercase().starts_with("expression"),
+                value_type: Some(display_type(kind).to_owned()),
             },
         );
     }

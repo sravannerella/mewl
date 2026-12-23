@@ -1,9 +1,10 @@
 const { execFile } = require("node:child_process");
-const { existsSync } = require("node:fs");
+const { existsSync, readdirSync } = require("node:fs");
 const path = require("node:path");
 const vscode = require("vscode");
 const { isMap, isPair, isSeq, parseDocument, visit } = require("yaml");
 
+const authoring = require("./mewl-schema.json");
 const { documentKind, formatYaml } = require("./language");
 
 const mewlDocuments = { language: "mewl", scheme: "file" };
@@ -359,9 +360,9 @@ function activate(context) {
         if (!isApplication(document) || token.isCancellationRequested) {
           return undefined;
         }
-        const dependency = dependencyHover(document, position);
-        if (dependency) {
-          return dependency;
+        const structural = dependencyHover(document, position) ?? layoutHover(document, position);
+        if (structural) {
+          return structural;
         }
         const field = hoveredField(document, position);
         if (!field) {
@@ -390,7 +391,9 @@ function activate(context) {
   refresh();
 }
 
-const roles = { source: "source", configs: "config", components: "config", steps: "processor", children: "child" };
+const roles = { source: "source", configs: "config", components: "config", steps: "processor", children: "child", otherwise: "processor" };
+const aliases = new Map(Object.entries(authoring.components)
+  .filter(([, spec]) => spec.alias).map(([name, spec]) => [spec.alias, name]));
 
 function componentSection(parents) {
   return [...parents].reverse().find(parent => isPair(parent) && roles[parent.key?.value])?.key?.value;
@@ -400,11 +403,12 @@ function componentId(model, id, parent, role) {
   if (id.includes(":")) {
     return id;
   }
-  const qualified = `core:${id}`;
+  const qualified = aliases.get(id) ?? `core:${id}`;
   if (parent) {
     return parent.children.includes(qualified) ? qualified : undefined;
   }
-  const rule = model.modules.core?.components[id];
+  const [prefix, name] = qualified.split(":");
+  const rule = model.modules[prefix]?.components[name];
   return rule && (!role || rule.role === role) ? qualified : undefined;
 }
 
@@ -475,9 +479,34 @@ function dependencyHover(document, position) {
   const args = encodeURIComponent(JSON.stringify([document.uri.toString(), index, coordinate]));
   contents.appendMarkdown(`[Remember By](command:mewl.rememberBy?${args})\n\n`);
   contents.appendCodeblock(coordinate, "text");
+  contents.appendText(authoring.root.dependencies.description);
   return new vscode.Hover(contents, new vscode.Range(
     document.positionAt(entry.range[0]), document.positionAt(entry.range[1]),
   ));
+}
+
+function layoutHover(document, position) {
+  const yaml = parseDocument(document.getText());
+  const offset = document.offsetAt(position);
+  let hover;
+  visit(yaml, {
+    Pair(_key, pair, parents) {
+      const key = pair.key?.value;
+      const range = pair.key?.range;
+      if (!range || offset < range[0] || offset >= range[1]) {
+        return;
+      }
+      const field = parents.at(-1) === yaml.contents ? authoring.root[key] :
+        key === "fileName" && parents.some(parent => isPair(parent) && ["configs", "files"].includes(parent.key?.value))
+          ? authoring.configs.fileName : undefined;
+      if (field) {
+        const contents = new vscode.MarkdownString();
+        contents.appendText(`${key} · ${field.type}\n\n${field.description}`);
+        hover = new vscode.Hover(contents, new vscode.Range(document.positionAt(range[0]), document.positionAt(range[1])));
+      }
+    },
+  });
+  return hover;
 }
 
 function hoveredField(document, position) {
@@ -580,20 +609,14 @@ function completionItem(label, kind, position, replacement, detail, documentatio
   return item;
 }
 
-const rootFields = {
-  format_version: "Mewl document format version",
-  name: "Project artifact ID",
-  group: "Maven group ID",
-  version: "Project version",
-  dependencies: "Pinned connector dependencies",
-  configs: "Global configurations",
-  files: "Mule XML files and their flows",
-  flows: "Flows in application.xml",
-  resources: "Additional resource files",
-  properties: "Additional property files",
-  project_files_dir: "Directory with project assets",
-  project_files: "Embedded project assets",
-};
+function schemaItems(fields, position, prefix, present = new Set()) {
+  return Object.entries(fields).filter(([name]) => !present.has(name)).map(([name, metadata]) => {
+    const item = completionItem(name, vscode.CompletionItemKind.Property, position, prefix, metadata.type, metadata.description);
+    item.insertText = [ "Object", "Array" ].includes(metadata.type) ? `${name}:\n  ` : `${name}: `;
+    item.command = { command: "editor.action.triggerSuggest", title: "Show available values" };
+    return item;
+  });
+}
 
 function rootCompletionItems(document, position) {
   const line = document.lineAt(position.line).text;
@@ -602,12 +625,7 @@ function rootCompletionItems(document, position) {
     return undefined;
   }
   const root = parseDocument(document.getText()).contents;
-  const fields = Object.entries(rootFields).filter(([key]) => !isMap(root) || !root.has(key));
-  return fields.map(([key, detail]) => {
-    const item = completionItem(key, vscode.CompletionItemKind.Property, position, prefix, detail);
-    item.insertText = `${key}: `;
-    return item;
-  });
+  return schemaItems(authoring.root, position, prefix, new Set(isMap(root) ? root.items.map(pair => pair.key?.value) : []));
 }
 
 function appendShorthand(snippet, spelling, rule, model, indentation, stack, tabstop = false) {
@@ -660,19 +678,28 @@ function roleComponents(model, role) {
 function compactComponentItems(model, { parent, role, prefix, inlineSource, addDash }, position, line) {
   const names = parent ? parent.children : roleComponents(model, role);
   return names.map(name => {
-    const short = name.slice(name.indexOf(":") + 1);
+    const short = authoring.components[name]?.alias ?? name.slice(name.indexOf(":") + 1);
     const spelling = !prefix.includes(":") && componentId(model, short, parent, role) === name ? short : name;
     const item = completionItem(spelling, vscode.CompletionItemKind.Class, position, prefix, name);
     const rule = componentRule(model, name, parent, role);
-    const nested = !!rule?.required_children?.length;
+    const shorthand = authoring.components[name];
+    const typedRule = shorthand && (shorthand.properties.when || shorthand.properties.routes)
+      ? { ...rule, required_children: [] }
+      : rule;
+    const nested = !!typedRule?.required_children?.length;
     const sourceBlock = inlineSource && nested;
     const flowSource = inlineSource && !nested;
-    const spacing = /^\s*-$/.test(line) || (flowSource && !prefix && line.endsWith(":")) ? " " : "";
+    const spacing = /^\s*(?:-\s*){1,2}$/.test(line) && line.endsWith("-") || (flowSource && !prefix && line.endsWith(":")) ? " " : "";
     const snippet = new vscode.SnippetString().appendText(
       spacing + (sourceBlock ? "\n  " : flowSource ? "{ " : addDash ? "- " : ""),
     );
-    const indentation = sourceBlock || addDash || /^\s*-/.test(line) ? "  " : "";
-    appendShorthand(snippet, spelling, rule, model, indentation, new Set([name]), true);
+    const indentation = /^\s*-\s+-/.test(line) ? "    " :
+      sourceBlock || addDash || /^\s*-/.test(line) ? "  " : "";
+    if (!flowSource && shorthand && (shorthand.alias || shorthand.properties.when || shorthand.properties.routes)) {
+      snippet.appendText(`${spelling}:\n${indentation}  `).appendTabstop(0);
+    } else {
+      appendShorthand(snippet, spelling, typedRule, model, indentation, new Set([name]), true);
+    }
     if (flowSource) {
       snippet.appendText(" }");
     }
@@ -709,7 +736,8 @@ function parameterItems(rule, position, replacement, present, blockPrefix = "") 
   return [...rule.required, ...rule.optional].filter(name => !present.has(name)).map(name => {
     const metadata = rule.parameters?.[name];
     const required = rule.required.includes(name);
-    const detail = required ? "Required" : metadata?.default != null ? `Default: ${metadata.default}` : "Optional";
+    const type = metadata?.type ?? (metadata?.choices?.every(value => value === "true" || value === "false") ? "Boolean" : "String");
+    const detail = `${type} · ${required ? "Required" : metadata?.default != null ? `Default: ${metadata.default}` : "Optional"}`;
     const item = completionItem(name, kinds.Property, position, replacement, detail, metadata?.description);
     item.insertText = `${blockPrefix}${name}: `;
     item.sortText = `${required ? "0" : "1"}${name}`;
@@ -725,6 +753,74 @@ function parameterValues(rule, position, name, replacement) {
     value === metadata.default ? "Mule default" : undefined, metadata.description));
 }
 
+function configNodes(yaml) {
+  const configs = yaml.get("configs", true);
+  const grouped = isMap(configs) ? configs.get("components", true) : configs;
+  const files = yaml.get("files", true);
+  return [...(grouped?.items ?? []),
+    ...(files?.items ?? []).flatMap(file => isMap(file) ? file.get("configs", true)?.items ?? [] : [])]
+    .filter(isMap).map(componentShape);
+}
+
+function configReferences(yaml, model, type, rule, position, prefix) {
+  const connector = type.split(":")[0];
+  const allowed = rule.allowed_config_types ?? [];
+  const names = configNodes(yaml).flatMap(({ component, parameters }) => {
+    const id = component && componentId(model, component.value, undefined, "config");
+    const name = parameters?.get?.("name");
+    return id && typeof name === "string" && id.startsWith(`${connector}:`) && (!allowed.length || allowed.includes(id))
+      ? [name] : [];
+  });
+  return [...new Set(names)].map(name =>
+    completionItem(name, vscode.CompletionItemKind.Reference, position, prefix, "Compatible configuration"));
+}
+
+function dataWeaveFiles(document, yaml) {
+  const base = path.dirname(document.fileName);
+  const project = projectFor(document.fileName);
+  const roots = [path.join(base, "resources"), path.join(base, "src/main/resources")];
+  if (project) {
+    roots.push(path.join(project, "src/main/resources"));
+  }
+  const assets = yaml.get("project_files_dir") ?? ".mewl";
+  if (typeof assets === "string" && !path.isAbsolute(assets) && !assets.split(/[\\/]/).includes("..")) {
+    roots.push(path.join(base, assets, "src/main/resources"));
+  }
+  const files = new Set();
+  function list(root, folder) {
+    let entries;
+    try {
+      entries = readdirSync(folder, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const child = path.join(folder, entry.name);
+      if (entry.isDirectory()) {
+        list(root, child);
+      } else if (entry.isFile() && entry.name.endsWith(".dwl")) {
+        files.add(path.relative(root, child).split(path.sep).join("/"));
+      }
+    }
+  }
+  for (const root of new Set(roots)) {
+    list(root, root);
+  }
+  return [...files].sort();
+}
+
+function dataWeaveItems(document, yaml, position, prefix) {
+  return dataWeaveFiles(document, yaml).map(file =>
+    completionItem(file, vscode.CompletionItemKind.File, position, prefix, "DataWeave resource"));
+}
+
+function flowNames(yaml) {
+  const files = yaml.get("files", true)?.items ?? [];
+  const flows = [...(yaml.get("flows", true)?.items ?? []),
+    ...files.flatMap(file => file.get?.("flows", true)?.items ?? [])];
+  return flows.map(flow => flow.get?.("name")).filter(name => typeof name === "string");
+}
+
 function completions(document, position, model) {
   const source = document.getText();
   const yaml = parseDocument(source);
@@ -738,18 +834,80 @@ function completions(document, position, model) {
   let componentContext;
   let attributeContext;
   let metadataContext;
+  let schemaContext;
+  let values;
+  let resourcePrefix;
+  let branchStart;
   visit(yaml, {
-    Pair(_key, pair, parents) {
-      const section = pair.key?.value;
-      const role = roles[section];
-      if (!role || !pair.key?.range || trailingText) {
+    Seq(_key, sequence, parents) {
+      const routes = parents.at(-2);
+      if (!isSeq(parents.at(-1)) || !isPair(routes) || routes.key?.value !== "routes" ||
+          !sequence.range || trailingText) {
         return;
       }
-      const parent = section === "children" ? parentRule(model, ancestorComponents(parents)) : undefined;
+      const routeEntry = line.match(/^\s*(?:-\s+)?-\s*([\w.:-]*)$/);
+      const [start, , end] = sequence.range;
+      if (routeEntry && cursor >= start &&
+          (cursor <= end || !source.slice(end, cursor - fragment.length).trim())) {
+        componentContext = { role: "processor", prefix: routeEntry[1] };
+      }
+    },
+    Pair(_key, pair, parents) {
+      const field = pair.key?.value;
+      if (!pair.key?.range) {
+        return;
+      }
       const key = document.positionAt(pair.key.range[0]);
       const end = pair.value?.range?.[2] ?? pair.key.range[2] + 1;
       const following = position.line > key.line && indent > key.character &&
         (cursor <= end || !source.slice(end, cursor - fragment.length).trim());
+      if (field === "kind" && parents.some(item => isPair(item) && item.key?.value === "flows") &&
+          key.line === position.line) {
+        const current = fragment.match(/^kind:\s*([\w-]*)$/)?.[1];
+        if (current !== undefined) {
+          values = { items: authoring.flow.kind.choices, prefix: current, detail: authoring.flow.kind.type };
+        }
+      }
+      if (field === "configs" && !isSeq(pair.value) && following && /^[\w]*$/.test(fragment)) {
+        const base = isMap(pair.value) ? document.positionAt(pair.value.range[0]).character : key.character + 2;
+        if (indent === base) {
+          schemaContext = { fields: authoring.configs, existing: pair.value };
+        }
+      }
+      const owner = ancestorComponents(parents).at(-1);
+      const ownerId = owner && componentId(model, owner.component, undefined, owner.role);
+      const childName = ownerId && authoring.components[ownerId]?.properties?.[field]?.component;
+      if (ownerId === "core:choice" && field === "when" && following && !trailingText) {
+        if (entry && isSeq(pair.value) &&
+            indent === document.positionAt(pair.value.range[0]).character) {
+          branchStart = { prefix: entry[1], dash: false };
+        } else if (!fragment && !isSeq(pair.value)) {
+          branchStart = { prefix: "", dash: true };
+        }
+      }
+      if (childName && pair.key.range[1] < cursor) {
+        const afterKey = source.slice(pair.key.range[1], cursor);
+        const openMap = !isMap(pair.value) && /^:[ \t]*$/.test(afterKey);
+        const fragment = openMap ? "" :
+          compactAttributeFragment(document, position, source, cursor, line, indent, pair.key, pair.value);
+        const rule = componentRule(model, childName, componentRule(model, ownerId, undefined, owner.role), "child");
+        if (rule && fragment !== undefined) {
+          attributeContext = { rule, fragment, parameters: pair.value, openMap, qualified: childName };
+        }
+      }
+      if (field === "variables" && following &&
+          ancestorComponents(parents).some(node => ["transform", "ee:transform"].includes(node.component))) {
+        const current = fragment.match(/^[\w.-]+:\s*([\w.\/-]*)$/)?.[1];
+        if (current !== undefined) {
+          resourcePrefix = current;
+        }
+      }
+      const section = pair.key?.value;
+      const role = roles[section];
+      if (!role || trailingText) {
+        return;
+      }
+      const parent = section === "children" ? parentRule(model, ancestorComponents(parents)) : undefined;
       if (section === "source") {
         const sameLine = key.line === position.line;
         const prefix = sameLine ? line.match(/^\s*source:\s*([\w.:-]*)$/)?.[1] : fragment;
@@ -770,6 +928,11 @@ function completions(document, position, model) {
       }
     },
     Map(_key, map, parents) {
+      if (isSeq(parents.at(-1)) && isPair(parents.at(-2)) && parents.at(-2).key?.value === "when" &&
+          map.range && /^[\w]*$/.test(fragment) && indent === document.positionAt(map.range[0]).character &&
+          cursor >= map.range[0] && (cursor <= map.range[2] || !source.slice(map.range[2], cursor - fragment.length).trim())) {
+        schemaContext = { fields: authoring.branch, existing: map };
+      }
       if (!isComponentPosition(parents)) {
         return;
       }
@@ -779,7 +942,8 @@ function completions(document, position, model) {
         return;
       }
       const parent = parentRule(model, ancestorComponents(parents));
-      const rule = componentRule(model, key.value, parent, role);
+      const qualified = componentId(model, key.value, parent, role);
+      const rule = qualified && componentRule(model, qualified, parent, role);
       if (!rule) {
         return;
       }
@@ -788,18 +952,40 @@ function completions(document, position, model) {
       const parameter = openMap ? "" :
         compactAttributeFragment(document, position, source, cursor, line, indent, key, parameters);
       if (parameter !== undefined) {
-        attributeContext = { rule, fragment: parameter, parameters, openMap };
+        const properties = authoring.components[qualified]?.properties;
+        attributeContext = { rule, fragment: parameter, parameters, openMap, properties, qualified };
       }
       const keyPosition = document.positionAt(key.range[0]);
       if (position.line > keyPosition.line && indent === keyPosition.character && /^[\w]*$/.test(fragment) &&
           cursor >= map.range[2] && !source.slice(map.range[2], cursor - fragment.length).trim()) {
-        metadataContext = { rule, map };
+        metadataContext = { rule, map, qualified };
       }
     },
   });
 
+  if (values) {
+    return values.items.map(value => completionItem(value, vscode.CompletionItemKind.EnumMember, position, values.prefix, values.detail));
+  }
+  if (resourcePrefix !== undefined) {
+    return dataWeaveItems(document, yaml, position, resourcePrefix);
+  }
+  if (branchStart) {
+    const item = completionItem("expression", vscode.CompletionItemKind.Property, position, branchStart.prefix,
+      authoring.branch.expression.type, authoring.branch.expression.description);
+    const prefix = branchStart.dash ? "- " : line.endsWith("-") ? " " : "";
+    item.insertText = new vscode.SnippetString().appendText(`${prefix}expression: "`)
+      .appendPlaceholder("#[true]").appendText('"\n  steps:\n    - ').appendTabstop(0);
+    return [item];
+  }
   if (attributeContext) {
-    const { rule, fragment, parameters, openMap } = attributeContext;
+    const { rule, fragment, parameters, openMap, properties, qualified } = attributeContext;
+    if (openMap && properties && !rule.required.length && !rule.optional.length) {
+      return schemaItems(properties, position, "").map(item => {
+        const indentation = /^\s*-/.test(line) ? "    " : "  ";
+        item.insertText = `\n${indentation}${item.insertText}`;
+        return item;
+      });
+    }
     if (openMap) {
       if (!rule.required.length && !rule.optional.length && rule.children?.length) {
         const item = completionItem("children", vscode.CompletionItemKind.Property, position, "");
@@ -817,13 +1003,17 @@ function completions(document, position, model) {
     }
     const field = fragment.match(/^([\w.-]+):\s*(.*)$/);
     if (field) {
+      if (field[1] === "config-ref") {
+        return configReferences(yaml, model, qualified, rule, position, field[2]);
+      }
+      if (properties?.[field[1]]?.format === "flow-name") {
+        return flowNames(yaml).map(name => completionItem(name, vscode.CompletionItemKind.Reference, position, field[2], "Flow"));
+      }
+      if (properties?.[field[1]]?.format === "dataweave" || field[1] === "resource" && qualified.startsWith("ee:")) {
+        return dataWeaveItems(document, yaml, position, field[2]);
+      }
       if (field[1] === "tlsContext" && rule.children?.includes("tls:context")) {
-        const configs = yaml.get("configs", true);
-        const grouped = isMap(configs) ? configs.get("components", true) : configs;
-        const files = yaml.get("files", true);
-        const nodes = [...(grouped?.items ?? []),
-          ...(files?.items ?? []).flatMap(file => isMap(file) ? file.get("configs", true)?.items ?? [] : [])];
-        return nodes.filter(isMap).map(componentShape)
+        return configNodes(yaml)
           .filter(({ component }) => component?.value === "tls:context")
           .map(({ parameters }) => parameters?.get?.("name"))
           .filter(name => typeof name === "string" && name.length)
@@ -836,16 +1026,24 @@ function completions(document, position, model) {
       if (fragment) {
         present.delete(fragment);
       }
-      return parameterItems(rule, position, fragment, present);
+      const structural = Object.fromEntries(Object.entries(properties ?? {})
+        .filter(([field]) => !rule.required.includes(field) && !rule.optional.includes(field)));
+      return [...schemaItems(structural, position, fragment, present), ...parameterItems(rule, position, fragment, present)];
     }
+  }
+  if (schemaContext) {
+    const { fields, existing } = schemaContext;
+    const present = new Set(isMap(existing) ? existing.items.map(pair => pair.key?.value) : []);
+    present.delete(fragment);
+    return schemaItems(fields, position, fragment, present);
   }
   if (componentContext) {
     return compactComponentItems(model, componentContext, position, line);
   }
   if (metadataContext) {
-    const { rule, map } = metadataContext;
+    const { rule, map, qualified } = metadataContext;
     const fields = [["description", "description: "], ["documentation", "documentation:\n  name: "]];
-    if (rule.children?.length) {
+    if (rule.children?.length && !authoring.components[qualified]?.properties) {
       fields.unshift(["children", "children:\n  "]);
     }
     if (rule.allows_text) {

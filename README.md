@@ -25,7 +25,7 @@ Run these commands from your Mule project directory. For `plan`, `prepare`, `ins
 | --- | --- | --- |
 | Start or import | `mewl .` | Creates starter YAML and its DataWeave file, or exports an existing Mule project. |
 | Start a named project | `mewl . --name order-api` | Creates `order-api.mewl` with an `order-api.xml` flow file. |
-| Include starter configuration | `mewl . --name order-api --with-config` | Adds `resources/config/common.yaml` and references it from `global.xml`. |
+| Include starter configuration | `mewl . --name order-api --with-config` | Stores HTTP host, port, and path in `resources/config/common.yaml` and uses property references in the starter. |
 | Write a Maven POM | `mewl plan` | Creates the POM from the YAML. |
 | Install dependencies | `mewl install` | Resolves Maven dependencies, caches connector models, and prints the database path. |
 | Prepare an existing project | `mewl prepare` | Uses the YAML when available, or prepares the current POM. |
@@ -83,9 +83,9 @@ dependencies:
 configs:
   fileName: global.xml
   components:
-    - http:listener-config: { name: health-http }
-      children:
-        - http:listener-connection: { host: localhost, port: "8081" }
+    - http:listener-config:
+        name: health-http
+        connection: { host: localhost, port: "8081" }
 ```
 
 All config components go in one file under `src/main/mule`. Set `configs.fileName` once or omit it to use `global.xml`.
@@ -103,14 +103,35 @@ files:
 
 Mule Core components support short names such as `logger` and `flow-ref`. Use qualified names such as `http:listener` and `vm:listener` for connector components. When a bare connector name has one match, VS Code offers a Quick Fix. When several match, validation lists the qualified choices.
 
-Use the component name as the key and its parameters as the value. Write `logger: {}` for a component without parameters. Put `children`, `description`, `documentation`, and `text` beside the component key. Update older `component` and `parameters` entries to this form before validating.
+Use the component name as the key and its parameters as the value. Write `logger: {}` for a component without parameters. Optional metadata such as `description` sits beside the component key.
+
+Transform accepts DataWeave paths relative to `resources/`. A script can also use an inline `{ text: ... }` object.
 
 ```yaml
-- ee:transform: {}
-  children:
-    - ee:message: {}
-      children:
-        - ee:set-payload: { resource: dw/health-check.dwl }
+- transform:
+    payload: dw/payload.dwl
+    attributes: dw/attributes.dwl
+    variables:
+      orderId: dw/order-id.dwl
+- choice:
+    when:
+      - expression: "#[payload != null]"
+        steps:
+          - logger: { message: Received payload }
+    otherwise:
+      - logger: { message: Empty payload }
+- scatter-gather:
+    routes:
+      - - logger: { message: First route }
+      - - logger: { message: Second route }
+```
+
+Use `steps` inside `foreach`, `try`, `async`, and `until-successful`. `first-successful` and `round-robin` also accept `routes`.
+
+Add API Autodiscovery under `configs.components` when deploying a managed API. Supply your API Manager instance ID and the flow it manages.
+
+```yaml
+- api-gateway:autodiscovery: { apiId: "${api.id}", flowRef: order-api }
 ```
 
 A flow can omit `source`. Use `kind: subflow` for a Mule subflow. Add an optional `description` to a flow, component, or error handler to emit `doc:description`.

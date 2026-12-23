@@ -212,6 +212,11 @@ impl Model<'_> {
                 (!self.flows.contains(value)).then(|| format!("Unknown flow `{value}`."))
             });
         }
+        if node.component == "api-gateway:autodiscovery" {
+            reference("flowRef", "flow-reference", &|value| {
+                (!value.contains("${") && !self.flows.contains(value)).then(|| format!("Unknown flow `{value}`."))
+            });
+        }
         if let Some((field, value)) = node.file_resource() {
             if self.resources.is_some_and(|files| !files.contains(value)) {
                 diagnostics.push(
@@ -246,7 +251,10 @@ impl Model<'_> {
             }
         }
         for (index, child) in node.children.iter().enumerate() {
-            if !definition.children.contains(&child.component) {
+            let declared = definition.children.contains(&child.component);
+            let processor = super::authoring::processor_scope(&node.component)
+                && rule(self.registry, &child.component).is_ok_and(|child| child.role == Role::Processor);
+            if !declared && !processor {
                 diagnostics.push(
                     Diagnostic::new(
                         "unexpected-child",
@@ -261,7 +269,7 @@ impl Model<'_> {
             diagnostics.extend(
                 self.node(
                     child,
-                    Role::Child,
+                    if declared { Role::Child } else { Role::Processor },
                     depth + 1,
                     definition.children_by_element.get(&child.component),
                 )
@@ -579,7 +587,11 @@ impl ComponentNames<'_> {
             return Vec::new(); // Validation reports unknown qualified components.
         };
         node.children.iter_mut().enumerate().flat_map(|(index, child)| {
-            self.resolve_node(child, Role::Child, Some(definition)).into_iter()
+            let qualified = if child.component.contains(':') { child.component.clone() } else { format!("core:{}", child.component) };
+            let as_processor = super::authoring::processor_scope(&node.component)
+                && !definition.children.contains(&qualified);
+            let (role, parent) = if as_processor { (Role::Processor, None) } else { (Role::Child, Some(definition)) };
+            self.resolve_node(child, role, parent).into_iter()
                 .map(move |error| error.at(Index(index)).at(Key("children")))
         }).collect()
     }
