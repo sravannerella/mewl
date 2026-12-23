@@ -60,11 +60,16 @@ mewl generate --output projects \
 
 Init creates an editable `application.mewl` with a starter flow in each directory. Generate uses those files and writes a separate POM and Mule XML for each project. The default directory is the project name under `--output`. Use `name=path` to choose another directory. Named single-project init also accepts `--projectName` as an alias for `--name`.
 
-Unknown names stay in `dependencies` and are underlined in VS Code. Use **Resolve connector reference** to enter the Maven coordinate. VS Code then asks whether to remember the nickname. From a terminal, replace the entry in `application.mewl` and optionally save the nickname.
+Unknown names stay in `dependencies` and are underlined in VS Code. Use **Resolve connector reference** to enter the Maven coordinate. VS Code then asks whether to remember the nickname. From a terminal, replace the entry in `application.mewl` and optionally save the nickname. Run `remember` again with the same nickname to update its coordinate.
 
 ```sh
+mewl nicknames
+mewl nicknames --json
 mewl remember "my-salesforce" com.mulesoft.connectors:mule-salesforce-connector:12.1.2
+mewl forget "my-salesforce"
 ```
+
+Hover over a pinned dependency in VS Code and choose **Remember By** to save it directly.
 
 ## YAML layout
 

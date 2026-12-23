@@ -64,8 +64,15 @@ enum Command {
         #[arg(long)]
         stdin: bool,
     },
-    /// Save a connector nickname for an exact Maven coordinate.
+    /// Save or update a connector nickname for an exact Maven coordinate.
     Remember { nickname: String, coordinate: String },
+    /// List saved connector nicknames and their Maven coordinates.
+    Nicknames {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a saved connector nickname.
+    Forget { nickname: String },
     /// Print the JSON model used by the editor.
     Model {
         #[arg(long)]
@@ -1298,6 +1305,8 @@ fn main() -> Result<()> {
         Command::Fetch { connector, version } => models::fetch(&connector, &version),
         Command::Install { input, stdin } => install(&document_input(input, stdin)?, stdin),
         Command::Remember { nickname, coordinate } => models::remember(&nickname, &coordinate),
+        Command::Nicknames { json } => models::nicknames(json),
+        Command::Forget { nickname } => models::forget(&nickname),
         Command::Model { project, stdin } => {
             #[derive(Deserialize)]
             struct EditorModel {

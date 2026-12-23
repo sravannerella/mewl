@@ -413,6 +413,35 @@ pub(super) fn remember(nickname: &str, coordinate: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn nicknames(json: bool) -> Result<()> {
+    let db = database(&home()?)?;
+    let mut query = db.prepare("SELECT nickname, coordinate FROM connector_nicknames ORDER BY nickname")?;
+    let rows = query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+    let nicknames = rows.collect::<rusqlite::Result<Map<String>>>()?;
+    if json {
+        println!("{}", serde_json::to_string(&nicknames)?);
+    } else if nicknames.is_empty() {
+        println!("No connector nicknames saved.");
+    } else {
+        for (nickname, coordinate) in nicknames {
+            println!("{nickname}	{coordinate}");
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn forget(nickname: &str) -> Result<()> {
+    let slug = nickname_slug(nickname);
+    ensure!(!slug.is_empty() && !nickname.contains(':'), "Provide a connector nickname");
+    let removed = database(&home()?)?.execute(
+        "DELETE FROM connector_nicknames WHERE nickname=?",
+        [&slug],
+    )?;
+    ensure!(removed != 0, "No saved connector nickname `{slug}`");
+    println!("Forgot connector nickname {slug}");
+    Ok(())
+}
+
 pub(super) fn cached_connector(name: &str) -> Result<Option<super::DeclaredDependency>> {
     let db = database(&home()?)?;
     let slug = nickname_slug(name);

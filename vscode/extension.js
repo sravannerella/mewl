@@ -245,14 +245,41 @@ function activate(context) {
       `Remember "${fix.nickname}" as a nickname for ${coordinate}?`, "Remember", "Skip",
     );
     if (answer === "Remember") {
-      cli(document, ["remember", "--", fix.nickname, coordinate], undefined, (error, stdout, stderr) => {
-        if (error) {
-          output.appendLine(stderr.trim() || error.message);
-          vscode.window.showErrorMessage("Mewl couldn’t remember the nickname. See the Mewl output channel.");
-        } else if (stdout.trim()) {
-          output.appendLine(stdout.trim());
-        }
-      });
+      remember(document, fix.nickname, coordinate);
+    }
+  }
+
+  function remember(document, nickname, coordinate) {
+    cli(document, ["remember", "--", nickname, coordinate], undefined, (error, stdout, stderr) => {
+      if (error) {
+        output.appendLine(stderr.trim() || error.message);
+        vscode.window.showErrorMessage("Mewl couldn’t remember the nickname. See the Mewl output channel.");
+      } else if (stdout.trim()) {
+        output.appendLine(stdout.trim());
+      }
+    });
+  }
+
+  async function rememberBy(uri, index, expected) {
+    const document = vscode.workspace.textDocuments.find(open => open.uri.toString() === uri);
+    if (!document || !isApplication(document) || !Number.isInteger(index) || index < 0) {
+      return;
+    }
+    const entry = parseDocument(document.getText()).getIn(["dependencies", index], true);
+    const coordinate = dependencyCoordinate(entry);
+    if (!coordinate || coordinate !== expected) {
+      return;
+    }
+    const artifact = coordinate.split(":")[1];
+    const nickname = await vscode.window.showInputBox({
+      title: "Remember connector by nickname",
+      prompt: `Save a nickname for ${coordinate}. Reusing a nickname updates its coordinate.`,
+      value: artifact.replace(/^mule-/, "").replace(/-connector$/, ""),
+      validateInput: value => /[A-Za-z0-9]/.test(value) && !value.includes(":")
+        ? undefined : "Enter a connector nickname.",
+    });
+    if (nickname) {
+      remember(document, nickname.trim(), coordinate);
     }
   }
 
@@ -262,6 +289,7 @@ function activate(context) {
     vscode.commands.registerCommand("mewl.install", install),
     vscode.commands.registerCommand("mewl.openModel", openModel),
     vscode.commands.registerCommand("mewl.resolveReference", resolveReference),
+    vscode.commands.registerCommand("mewl.rememberBy", rememberBy),
     vscode.workspace.registerTextDocumentContentProvider("mewl-model", {
       provideTextDocumentContent: uri => modelDocuments.get(uri.toString()),
     }),
@@ -321,11 +349,15 @@ function activate(context) {
         const model = await readModel(document, token);
         return model && version === document.version ? completions(document, position, model) : [];
       },
-    }, ":"),
+    }, ":", "{", ","),
     vscode.languages.registerHoverProvider(mewlDocuments, {
       async provideHover(document, position, token) {
         if (!isApplication(document) || token.isCancellationRequested) {
           return undefined;
+        }
+        const dependency = dependencyHover(document, position);
+        if (dependency) {
+          return dependency;
         }
         const field = hoveredField(document, position);
         if (!field) {
@@ -411,6 +443,39 @@ function ancestorComponents(parents) {
 
 function parentRule(model, components) {
   return components.reduce((rule, field) => componentRule(model, field.component, rule, field.role), undefined);
+}
+
+function dependencyCoordinate(entry) {
+  const coordinate = isMap(entry) && entry.get("classifier") === "mule-plugin" &&
+    (!entry.has("type") || entry.get("type") === "jar") && !entry.has("scope")
+    ? ["group", "artifact", "version"].map(key => entry.get(key) ?? "").join(":")
+    : entry?.value;
+  return typeof coordinate === "string" &&
+    /^[A-Za-z0-9._-]+:[A-Za-z0-9._-]+:[A-Za-z0-9._-]+$/.test(coordinate) &&
+    !/:(LATEST|RELEASE)$/i.test(coordinate) ? coordinate : undefined;
+}
+
+function dependencyHover(document, position) {
+  const dependencies = parseDocument(document.getText()).get("dependencies", true);
+  const offset = document.offsetAt(position);
+  const index = dependencies?.items?.findIndex(entry =>
+    entry?.range && offset >= entry.range[0] && offset < entry.range[1]);
+  if (index == null || index < 0) {
+    return undefined;
+  }
+  const entry = dependencies.items[index];
+  const coordinate = dependencyCoordinate(entry);
+  if (!coordinate) {
+    return undefined;
+  }
+  const contents = new vscode.MarkdownString();
+  contents.isTrusted = { enabledCommands: ["mewl.rememberBy"] };
+  const args = encodeURIComponent(JSON.stringify([document.uri.toString(), index, coordinate]));
+  contents.appendMarkdown(`[Remember By](command:mewl.rememberBy?${args})\n\n`);
+  contents.appendCodeblock(coordinate, "text");
+  return new vscode.Hover(contents, new vscode.Range(
+    document.positionAt(entry.range[0]), document.positionAt(entry.range[1]),
+  ));
 }
 
 function hoveredField(document, position) {
@@ -546,38 +611,115 @@ function childCompletion(name, parent, model, position, replacement, line, conte
 }
 
 function appendChildFields(snippet, rule, model, indentation, map, stack) {
-  if (!map?.has("parameters") && !map?.has("attrs")) {
-    if (rule.required.length) {
-      snippet.appendText(`\n${indentation}parameters:`);
-      for (const field of rule.required) {
-        const parameter = rule.parameters?.[field];
-        snippet.appendText(`\n${indentation}  ${field}: "`);
-        snippet.appendPlaceholder(parameter?.default ?? parameter?.choices?.[0] ?? "");
-        snippet.appendText('"');
-      }
-    } else if (rule.optional.length) {
-      snippet.appendText(`\n${indentation}# parameters:`);
-    }
-    for (const field of rule.optional) {
-      const value = rule.parameters?.[field]?.default;
-      const suggested = value == null ? "" : ` ${JSON.stringify(value)}`;
-      snippet.appendText(`\n${indentation}  # ${field}:${suggested}`);
+  if (!map?.has("parameters") && !map?.has("attrs") && rule.required.length) {
+    snippet.appendText(`\n${indentation}parameters:`);
+    for (const field of rule.required) {
+      snippet.appendText(`\n${indentation}  ${field}: `);
+      appendParameterValue(snippet, rule, field);
     }
   }
-  if (map?.has("children") || !rule.children?.length) {
+  if (map?.has("children") || !rule.required_children?.length) {
     return;
   }
-  const required = new Set(rule.required_children ?? []);
-  snippet.appendText(`\n${indentation}${required.size ? "" : "# "}children:`);
-  for (const child of rule.children) {
-    snippet.appendText(`\n${indentation}  ${required.has(child) ? "" : "# "}- component: ${child}`);
-    const nested = required.has(child) && !stack.has(child) && componentRule(model, child, rule);
+  snippet.appendText(`\n${indentation}children:`);
+  for (const child of rule.required_children) {
+    snippet.appendText(`\n${indentation}  - component: ${child}`);
+    const nested = !stack.has(child) && componentRule(model, child, rule);
     if (nested) {
       stack.add(child);
       appendChildFields(snippet, nested, model, indentation + "    ", undefined, stack);
       stack.delete(child);
     }
   }
+}
+
+function appendParameterValue(snippet, rule, field) {
+  const parameter = rule.parameters?.[field];
+  const initial = parameter?.default ?? parameter?.choices?.[0] ?? "";
+  snippet.appendText('"');
+  snippet.appendPlaceholder(JSON.stringify(String(initial)).slice(1, -1));
+  snippet.appendText('"');
+}
+
+function roleComponents(model, role) {
+  return Object.entries(model.modules).flatMap(([prefix, module]) =>
+    Object.entries(module.components).filter(([, rule]) => !role || rule.role === role)
+      .map(([name]) => `${prefix}:${name}`));
+}
+
+function compactComponentItems(model, parent, role, position, prefix, line, inlineSource = false) {
+  const names = parent ? parent.children : roleComponents(model, role);
+  return names.map(name => {
+    const short = name.slice(name.indexOf(":") + 1);
+    const spelling = !prefix.includes(":") && componentId(model, short, parent, role) === name ? short : name;
+    const item = completionItem(spelling, vscode.CompletionItemKind.Class, position, prefix, name);
+    const rule = componentRule(model, name, parent, role);
+    const spacing = /^\s*-$/.test(line) || (inlineSource && !prefix && line.endsWith(":")) ? " " : "";
+    const snippet = new vscode.SnippetString().appendText(spacing);
+    if (rule?.required_children?.length) {
+      const indentation = inlineSource ? "  " : /^\s*-/.test(line) ? "  " : "";
+      snippet.appendText(`${inlineSource ? "\n  " : ""}component: ${spelling}`);
+      appendChildFields(snippet, rule, model, indentation, undefined, new Set([name]));
+    } else {
+      snippet.appendText(`${inlineSource ? "{ " : ""}${spelling}: {`);
+      for (const [index, field] of (rule?.required ?? []).entries()) {
+        snippet.appendText(`${index ? ", " : " "}${field}: `);
+        appendParameterValue(snippet, rule, field);
+      }
+      if (rule?.required.length) {
+        snippet.appendText(" ");
+      } else {
+        snippet.appendTabstop(0);
+      }
+      snippet.appendText(inlineSource ? "} }" : "}");
+    }
+    item.insertText = snippet;
+    return item;
+  });
+}
+
+function compactAttributeFragment(document, position, source, cursor, line, indent, key, parameters) {
+  const [start, , end] = parameters?.range ?? [];
+  if (parameters?.flow) {
+    if (cursor <= start || cursor > end || (cursor === end && source[end - 1] === "}")) {
+      return undefined;
+    }
+    const last = parameters.items.findLast(pair => pair.key?.range && pair.key.range[0] <= cursor);
+    const valueEnd = last?.value?.range?.[1];
+    if (valueEnd != null && /^\s*,/.test(source.slice(valueEnd, cursor))) {
+      return source.slice(valueEnd, cursor).replace(/^\s*,\s*/, "");
+    }
+    return source.slice(last?.key?.range?.[0] ?? start + 1, cursor).trimStart();
+  }
+  const keyPosition = document.positionAt(key.range[0]);
+  if (position.line <= keyPosition.line || indent <= keyPosition.character) {
+    return undefined;
+  }
+  if (end != null && cursor > end && source.slice(end, cursor - line.trim().length).trim()) {
+    return undefined;
+  }
+  return line.trim();
+}
+
+function parameterItems(rule, position, replacement, present, blockPrefix = "") {
+  const kinds = vscode.CompletionItemKind;
+  return [...rule.required, ...rule.optional].filter(name => !present.has(name)).map(name => {
+    const metadata = rule.parameters?.[name];
+    const required = rule.required.includes(name);
+    const detail = required ? "Required" : metadata?.default != null ? `Default: ${metadata.default}` : "Optional";
+    const item = completionItem(name, kinds.Property, position, replacement, detail, metadata?.description);
+    item.insertText = `${blockPrefix}${name}: `;
+    item.sortText = `${required ? "0" : "1"}${name}`;
+    item.command = { command: "editor.action.triggerSuggest", title: "Show parameter values" };
+    return item;
+  });
+}
+
+function parameterValues(rule, position, name, replacement) {
+  const metadata = rule.parameters?.[name];
+  const choices = metadata?.choices?.length ? metadata.choices : metadata?.default != null ? [metadata.default] : [];
+  return choices.map(value => completionItem(value, vscode.CompletionItemKind.EnumMember, position, replacement,
+    value === metadata.default ? "Mule default" : undefined, metadata.description));
 }
 
 function completions(document, position, model) {
@@ -590,21 +732,61 @@ function completions(document, position, model) {
   const indent = line.match(/^\s*/)[0].length;
   const activeField = line.trim().match(/^(?:-\s*)?([\w.-]+):\s*(.*)$/);
   const bareEntry = line.match(/^\s*-\s*((?:comp\w*)?)$/);
+  const compactEntry = line.match(/^\s*-\s*([\w.:-]*)$/);
   let childList;
+  let compactList;
+  let compactContext;
   let context;
   visit(yaml, {
     Pair(_key, pair, parents) {
-      if (!bareEntry || pair.key?.value !== "children" || !pair.value?.range) {
+      const section = pair.key?.value;
+      const role = roles[section];
+      if (!role) {
         return;
       }
-      const [start, , end] = pair.value.range;
-      if (indent === document.positionAt(start).character && cursor >= start &&
-          (cursor <= end || !source.slice(end, cursor - line.trim().length).trim())) {
-        childList = parentRule(model, ancestorComponents(parents));
+      if (compactEntry && isSeq(pair.value) && pair.value.range) {
+        const [start, , end] = pair.value.range;
+        if (indent === document.positionAt(start).character && cursor >= start &&
+            (cursor <= end || !source.slice(end, cursor - line.trim().length).trim())) {
+          const parent = section === "children" && parentRule(model, ancestorComponents(parents));
+          if (parent && bareEntry) {
+            childList = parent;
+          } else if ((section === "steps" || section === "children") && !trailingText) {
+            compactList = { role, parent, prefix: compactEntry[1] };
+          }
+        }
+      }
+      if (section === "source" && pair.key.range) {
+        const key = document.positionAt(pair.key.range[0]);
+        const sameLine = key.line === position.line;
+        const end = pair.value?.range?.[2] ?? pair.key.range[2] + 1;
+        const prefix = sameLine ? activeField?.[1] === "source" && activeField[2] : line.trim();
+        if (typeof prefix === "string" && /^[\w.:-]*$/.test(prefix) && !trailingText &&
+            (sameLine || (position.line > key.line && indent > key.character &&
+              (cursor <= end || !source.slice(end, cursor - prefix.length).trim()))) &&
+            (!isMap(pair.value) || sameLine)) {
+          compactList = { role, prefix, inlineSource: sameLine };
+        }
       }
     },
     Map(_key, map, parents) {
       const component = map.items.find(pair => pair.key?.value === "component");
+      if (!component && isComponentPosition(parents)) {
+        const { component: key, parameters } = componentShape(map);
+        const role = roles[componentSection(parents)];
+        if (role && key?.range && key.range[1] < cursor) {
+          const afterKey = source.slice(key.range[1], cursor);
+          const openMap = !isMap(parameters) && /^:[ \t]*$/.test(afterKey)
+            && !trailingText;
+          const fragment = openMap ? "" :
+            compactAttributeFragment(document, position, source, cursor, line, indent, key, parameters);
+          const parent = parentRule(model, ancestorComponents(parents));
+          const rule = componentRule(model, key.value, parent, role);
+          if (rule && fragment !== undefined) {
+            compactContext = { rule, fragment, parameters, openMap };
+          }
+        }
+      }
       if (!component?.key?.range || component.key.range[0] > cursor) {
         return;
       }
@@ -637,6 +819,32 @@ function completions(document, position, model) {
     },
   });
 
+  if (compactContext) {
+    const { rule, fragment, parameters, openMap } = compactContext;
+    if (openMap) {
+      return parameterItems(rule, position, "", new Set()).map(item => {
+        const snippet = new vscode.SnippetString().appendText(`${line.endsWith(":") ? " " : ""}{ ${item.label}: `);
+        appendParameterValue(snippet, rule, item.label);
+        item.insertText = snippet.appendText(" }");
+        return item;
+      });
+    }
+    const field = fragment.match(/^([\w.-]+):\s*(.*)$/);
+    if (field) {
+      return parameterValues(rule, position, field[1], field[2]);
+    }
+    if (/^[\w.-]*$/.test(fragment)) {
+      const present = new Set(parameters?.items?.map(pair => pair.key?.value));
+      if (fragment) {
+        present.delete(fragment);
+      }
+      return parameterItems(rule, position, fragment, present);
+    }
+  }
+  if (compactList) {
+    return compactComponentItems(model, compactList.parent, compactList.role, position,
+      compactList.prefix, line, compactList.inlineSource);
+  }
   const kinds = vscode.CompletionItemKind;
   if (childList && bareEntry) {
     return childList.children.map(name => childCompletion(
@@ -686,9 +894,7 @@ function completions(document, position, model) {
     const role = roles[context.section];
     const names = context.section === "children" && context.parentRule
       ? context.parentRule.children
-      : Object.entries(model.modules).flatMap(([prefix, module]) =>
-        Object.entries(module.components).filter(([, rule]) => !role || rule.role === role)
-          .map(([name]) => `${prefix}:${name}`));
+      : roleComponents(model, role);
     if (role === "child") {
       return names.map(name => childCompletion(name, context.parentRule, model, position, activeField[2], line, {
         map: context.map, trailingText,
@@ -718,12 +924,17 @@ function completions(document, position, model) {
     if (context.section === "configs" && !context.map.has("fileName")) {
       fields.push(["fileName", "Output path under src/main/mule"]);
     }
-    return fields.map(([name, detail]) => {
+    const items = fields.map(([name, detail]) => {
       const item = completionItem(name, kinds.Property, position, line.trim(), detail);
       item.insertText = name === "fileName" ? "fileName: " : `${name}:\n  `;
       return item;
     });
+    if (context.section === "children" && !context.parameter) {
+      items.push(...parameterItems(rule, position, line.trim(), new Set(), "parameters:\n  "));
+    }
+    return items;
   }
+
   if (activeField) {
     if (activeField[1] === "tlsContext" && rule.children?.includes("tls:context")) {
       return (configList?.items ?? []).filter(isMap).map(componentShape)
@@ -732,23 +943,11 @@ function completions(document, position, model) {
         .filter(name => typeof name === "string" && name.length)
         .map(name => completionItem(name, kinds.EnumMember, position, activeField[2], "Named TLS context"));
     }
-    const metadata = rule.parameters?.[activeField[1]];
-    const choices = metadata?.choices?.length ? metadata.choices : metadata?.default != null ? [metadata.default] : [];
-    return choices.map(value => completionItem(value, kinds.EnumMember, position, activeField[2],
-      value === metadata.default ? "Mule default" : undefined, metadata.description));
+    return parameterValues(rule, position, activeField[1], activeField[2]);
   }
 
-  const present = new Set(context.parameter.value?.items?.map(pair => pair.key?.value) ?? []);
-  return [...rule.required, ...rule.optional].filter(name => !present.has(name)).map(name => {
-    const metadata = rule.parameters?.[name];
-    const required = rule.required.includes(name);
-    const detail = required ? "Required" : metadata?.default != null ? `Default: ${metadata.default}` : "Optional";
-    const item = completionItem(name, kinds.Property, position, line.trim(), detail, metadata?.description);
-    item.insertText = `${name}: `;
-    item.sortText = `${required ? "0" : "1"}${name}`;
-    item.command = { command: "editor.action.triggerSuggest", title: "Show parameter values" };
-    return item;
-  });
+  const present = new Set(context.parameter.value?.items?.map(pair => pair.key?.value));
+  return parameterItems(rule, position, line.trim(), present);
 }
 
 function editorDiagnostic(document, yaml, item) {
