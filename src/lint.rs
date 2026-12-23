@@ -487,7 +487,7 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
                 return Ok((vec![diagnostic], 0));
             }
         };
-        let registry = match models::registry(project) {
+        let registry = match models::registry_for_app(project, &app) {
             Ok(registry) => registry,
             Err(error) => return Ok((vec![Diagnostic::new("model", format!("{error:#}"))], 0)),
         };

@@ -22,7 +22,7 @@ Run these commands from your Mule project directory. Replace `greeting.yaml` wit
 | 5. Generate the project | `mewl generate greeting.yaml` | Scaffolds the Mule project or updates the selected XML in a project that already has Mule XML. |
 | 6. Build | `mvn package` | Builds the Mule application JAR. |
 
-Run `mewl .` to create or export YAML. After editing it, run `mewl generate application.yaml` to scaffold the project or update existing Mule XML. The starter YAML uses inline DataWeave. When your YAML uses connectors, fetch their versions before generation. If you have a POM but no Mule XML yet, run `mewl prepare` before generating. Use `mewl model` to review the cached models as JSON. Set `MEWL_HOME` to choose the cache directory.
+Start in an empty directory with `mewl .`, then run `mewl generate application.yaml`. The starter pins the HTTP Connector, configures a listener on port 8081, and includes the DataWeave resource for `GET /health`. Generation resolves the YAML’s Maven dependencies. With an existing POM, run `mewl prepare` before generating. Set `MEWL_HOME` to choose the connector cache directory.
 
 ## Arrange your flow files
 
@@ -49,7 +49,17 @@ Run `mewl .` from the directory with `pom.xml` and `src/main/mule`. Maven resolv
 
 After editing the export, run `mewl generate application.yaml` in the same project. Each `files[].fileName` replaces the corresponding Mule XML file, and a nonempty `configs` section replaces `global.xml`. Remove a file entry from the YAML to leave its XML as-is. In-place generation only writes the selected XML files. To write a separate project, use `mewl generate application.yaml --prepared . --output regenerated`.
 
-For XML beyond the flow DSL, Mewl exports `application.snapshot.yaml`. Edit it and run `mewl generate application.snapshot.yaml` to update the XML files listed in the snapshot.
+Exports embed the original `pom.xml` and project assets under `project_files`. Keep the YAML to rebuild the project with `mewl generate application.yaml` in a directory without a POM. The embedded POM preserves dependency versions, classifiers, scopes, exclusions, properties, and profiles. Maven still needs access to any private repositories or external parent POMs referenced by the export. For hand-written YAML, use `dependencies` to declare Maven coordinates.
+
+For XML beyond the flow DSL, Mewl exports `application.snapshot.yaml`. Edit it and run `mewl generate application.snapshot.yaml` to update selected XML in place or rebuild the project from its embedded assets. An older snapshot can use its original project through `--prepared`.
+
+The [sample YAML](sample/application.yaml) shows how to reference an embedded DataWeave file in an EE Transform.
+
+```yaml
+- component: ee:set-payload
+  parameters:
+    resource: dw/healthcheck.dwl
+```
 
 ## VS Code
 

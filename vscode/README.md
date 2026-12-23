@@ -10,7 +10,7 @@ Use **Format Document** in Mewl mode or choose **Format Document With… → Mew
 
 ## Connector-aware editing
 
-Install the Mewl CLI and put `mewl` on PATH, or set `mewl.executable` to its full path. In a trusted workspace, the extension runs diagnostics as you edit. Hover over a component or parameter for model details. Press **Ctrl+Space** for component names, parameters, and allowed values.
+Install the Mewl CLI and put `mewl` on PATH, or set `mewl.executable` to its full path. In a trusted workspace, the extension runs diagnostics as you edit. Hover over a component or parameter for model details. Press **Ctrl+Space** for component names, parameters, and allowed values. Standalone YAML uses the cached connector versions declared under `dependencies` with Mewl CLI 0.5.0 or newer.
 
 Run `mewl prepare` in an existing Mule project or `mewl fetch http 1.10.3` for a standalone YAML file that uses that connector. Use **Mewl: Refresh Diagnostics** after updating the model cache from a terminal.
 

@@ -232,6 +232,45 @@ pub(super) fn registry(project: Option<&Path>) -> Result<Registry> {
     Ok(registry)
 }
 
+pub(super) fn registry_for_app(project: Option<&Path>, app: &super::App) -> Result<Registry> {
+    let mut registry = registry(project)?;
+    if project.is_some() || app.dependencies.is_empty() {
+        return Ok(registry);
+    }
+    let db = database(&home()?)?;
+    for dependency in app
+        .dependencies
+        .iter()
+        .filter(|dependency| dependency.classifier.as_deref() == Some("mule-plugin"))
+    {
+        let same_artifact = |model: &Dependency| {
+            model.group == dependency.group && model.artifact == dependency.artifact
+        };
+        if registry.modules.values().any(|module| {
+            module
+                .dependency
+                .as_ref()
+                .is_some_and(|model| same_artifact(model) && model.version == dependency.version)
+        }) {
+            continue;
+        }
+        registry
+            .modules
+            .retain(|_, module| !module.dependency.as_ref().is_some_and(same_artifact));
+        let model = db.query_row(
+            "SELECT prefix, module FROM models WHERE format=? AND group_id=? AND artifact=? AND version=? ORDER BY sha LIMIT 1",
+            params![MODEL_FORMAT, dependency.group, dependency.artifact, dependency.version],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        ).optional()?;
+        if let Some((prefix, module)) = model {
+            registry
+                .modules
+                .insert(prefix, serde_json::from_str(&module)?);
+        }
+    }
+    Ok(registry)
+}
+
 fn maven(directory: &Path, arguments: &[&str]) -> Result<()> {
     let status = Command::new(if cfg!(windows) { "mvn.cmd" } else { "mvn" })
         .current_dir(directory)

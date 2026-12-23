@@ -34,6 +34,8 @@ pub(super) fn application(
         name: coordinate("artifactId")?,
         group: coordinate("groupId")?,
         version: coordinate("version")?,
+        dependencies: Vec::new(),
+        project_files: super::portable::capture(files),
         configs: Vec::new(),
         files: Vec::new(),
         flows: Vec::new(),

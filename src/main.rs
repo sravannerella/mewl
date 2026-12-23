@@ -12,6 +12,7 @@ use std::{
 mod import;
 mod lint;
 mod models;
+mod portable;
 mod project;
 mod uninstall;
 
@@ -51,6 +52,9 @@ enum Command {
     Model {
         #[arg(long)]
         project: Option<PathBuf>,
+        /// Use cached versions declared in application YAML read from stdin.
+        #[arg(long)]
+        stdin: bool,
     },
     /// Convert existing Mule XML to editable structural YAML.
     Reverse {
@@ -241,12 +245,30 @@ struct FlowFile {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct DeclaredDependency {
+    group: String,
+    artifact: String,
+    version: String,
+    #[serde(default)]
+    classifier: Option<String>,
+    #[serde(default, rename = "type")]
+    packaging: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct App {
     #[serde(default = "default_format_version")]
     format_version: u32,
     name: String,
     group: String,
     version: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dependencies: Vec<DeclaredDependency>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    project_files: Map<portable::File>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     configs: Vec<Node>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -434,13 +456,13 @@ fn valid_flow_file(name: &str) -> bool {
 
 fn compile_validated(a: &App, r: &Registry, base: &Path) -> Result<Map<Vec<u8>>> {
     let mut rs = BTreeSet::new();
-    let mut files = Map::new();
+    let mut files = portable::unpack(&a.project_files)?;
     for resource in a.resources.iter().chain(&a.properties) {
         if rs.insert(resource) {
-            files.insert(
-                format!("src/main/resources/{resource}"),
-                local_resource(base, resource)?,
-            );
+            let name = format!("src/main/resources/{resource}");
+            if let std::collections::btree_map::Entry::Vacant(entry) = files.entry(name) {
+                entry.insert(local_resource(base, resource)?);
+            }
         }
     }
     render_application(a, r, files)
@@ -527,7 +549,7 @@ fn render_application(a: &App, r: &Registry, mut files: Map<Vec<u8>>) -> Result<
         );
     }
     for (name, bytes) in &files {
-        if name.ends_with(".xml") {
+        if project::mule_xml(name) {
             roxmltree::Document::parse(std::str::from_utf8(bytes)?)
                 .with_context(|| format!("XML output {name}"))?;
         }
@@ -549,21 +571,61 @@ fn starter_pom(app: &App, registry: &Registry, files: &Map<Vec<u8>>) -> Result<S
                 .map(str::to_owned),
         );
     }
+    let selected = modules.iter().filter_map(|prefix| {
+        let dependency = registry.modules.get(prefix)?.dependency.as_ref()?;
+        Some(DeclaredDependency {
+            group: dependency.group.clone(),
+            artifact: dependency.artifact.clone(),
+            version: dependency.version.clone(),
+            classifier: Some("mule-plugin".into()),
+            packaging: None,
+            scope: None,
+        })
+    });
+    let inferred;
+    let dependencies = if app.dependencies.is_empty() {
+        inferred = selected.collect::<Vec<_>>();
+        inferred.as_slice()
+    } else {
+        app.dependencies.as_slice()
+    };
+    render_pom(app, dependencies, project::STARTER_RUNTIME, "4.10.4")
+}
+
+fn render_pom(
+    app: &App,
+    declarations: &[DeclaredDependency],
+    runtime: &str,
+    plugin: &str,
+) -> Result<String> {
     let mut dependencies = String::new();
     let mut coordinates = BTreeSet::new();
-    for prefix in modules {
-        if let Some(dep) = registry
-            .modules
-            .get(&prefix)
-            .and_then(|module| module.dependency.as_ref())
-        {
-            if coordinates.insert((&dep.group, &dep.artifact)) {
-                dependencies.push_str(&format!(
-                    "    <dependency>\n      <groupId>{}</groupId>\n      <artifactId>{}</artifactId>\n      <version>{}</version>\n      <classifier>mule-plugin</classifier>\n    </dependency>\n",
-                    esc(&dep.group)?, esc(&dep.artifact)?, esc(&dep.version)?
-                ));
+    for dependency in declarations {
+        ensure!(
+            coordinates.insert((
+                &dependency.group,
+                &dependency.artifact,
+                dependency.packaging.as_deref().unwrap_or("jar"),
+                &dependency.classifier
+            )),
+            "Duplicate Maven dependency {}:{}",
+            dependency.group,
+            dependency.artifact
+        );
+        dependencies.push_str(&format!(
+            "    <dependency>\n      <groupId>{}</groupId>\n      <artifactId>{}</artifactId>\n      <version>{}</version>\n",
+            esc(&dependency.group)?, esc(&dependency.artifact)?, esc(&dependency.version)?
+        ));
+        for (tag, value) in [
+            ("type", &dependency.packaging),
+            ("classifier", &dependency.classifier),
+            ("scope", &dependency.scope),
+        ] {
+            if let Some(value) = value {
+                dependencies.push_str(&format!("      <{tag}>{}</{tag}>\n", esc(value)?));
             }
         }
+        dependencies.push_str("    </dependency>\n");
     }
     Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -580,7 +642,7 @@ fn starter_pom(app: &App, registry: &Registry, files: &Map<Vec<u8>>) -> Result<S
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
-    <mule.maven.plugin.version>4.10.4</mule.maven.plugin.version>
+    <mule.maven.plugin.version>{plugin}</mule.maven.plugin.version>
     <mule.runtime.version>{runtime}</mule.runtime.version>
   </properties>
 
@@ -638,7 +700,8 @@ fn starter_pom(app: &App, registry: &Registry, files: &Map<Vec<u8>>) -> Result<S
         group = esc(&app.group)?,
         name = esc(&app.name)?,
         version = esc(&app.version)?,
-        runtime = project::STARTER_RUNTIME,
+        runtime = esc(runtime)?,
+        plugin = esc(plugin)?,
     ))
 }
 
@@ -737,6 +800,23 @@ fn input_base(input: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
+fn declared_pom(app: &App, assets: &Map<Vec<u8>>) -> Result<Option<Vec<u8>>> {
+    if let Some(pom) = assets.get("pom.xml") {
+        ensure!(
+            app.dependencies.is_empty(),
+            "Define dependencies in the embedded pom.xml or in dependencies"
+        );
+        project::validate_pom(pom)?;
+        Ok(Some(pom.clone()))
+    } else if app.dependencies.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(
+            render_pom(app, &app.dependencies, project::STARTER_RUNTIME, "4.10.4")?.into_bytes(),
+        ))
+    }
+}
+
 fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> {
     let source = prepared.or_else(|| output.join("pom.xml").is_file().then_some(output));
     let project = if let Some(source) = source.filter(|_| output.is_dir()) {
@@ -753,16 +833,18 @@ fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> 
             println!("Updated {updated} Mule XML files in {}", project.display());
             return Ok(());
         }
-        return project::restore(
-            source.context("Specify a prepared source project with --prepared")?,
-            input,
+        if let Some(source) = source {
+            return project::restore(source, input, output);
+        }
+        return project::generate_snapshot(
+            serde_yaml::from_value(yaml).context("Invalid structural Mule YAML")?,
             output,
         );
     }
     let app = serde_yaml::from_value(yaml).context("Invalid Mule application YAML")?;
-    let registry = models::registry(source)?;
     match project {
         Some(project) if project::has_mule_xml(&project)? => {
+            let registry = models::registry(source)?;
             let references = project::references(&project, &app, &registry)?;
             lint::check(&app, &registry, Some(&references))?;
             let files = render_application(&app, &registry, Map::new())?;
@@ -772,13 +854,28 @@ fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> 
         }
         _ => {}
     }
-    let mut files = lint::checked_compile(&app, &registry, input_base(input))?;
+    let assets = portable::unpack(&app.project_files)?;
     let pom = match source {
-        Some(project) => fs::read(project.join("pom.xml"))?,
+        Some(project) => Some(fs::read(project.join("pom.xml"))?),
+        None => declared_pom(&app, &assets)?,
+    };
+    let (registry, receipt) = match (source, &pom) {
+        (None, Some(pom)) => {
+            let (registry, receipt) = project::resolve_pom(pom, &assets)?;
+            (registry, Some(receipt))
+        }
+        _ => (models::registry(source)?, None),
+    };
+    let mut files = lint::checked_compile(&app, &registry, input_base(input))?;
+    let pom = match pom {
+        Some(pom) => pom,
         None => starter_pom(&app, &registry, &files)?.into_bytes(),
     };
     files.insert("pom.xml".into(), pom);
     project::add_project_defaults(source, output, &mut files)?;
+    if let Some(receipt) = receipt {
+        files.insert(project::RECEIPT.into(), receipt);
+    }
     project::write_generated(output, files)?;
     println!("Generated Mule project files in {}", output.display());
     Ok(())
@@ -790,21 +887,34 @@ fn main() -> Result<()> {
 
         Command::Uninstall { binary } => uninstall::run(binary),
         Command::Plan { input, output } => {
-            let registry = models::registry(None)?;
-            let app = load(&input)?;
-            let files = lint::checked_compile(&app, &registry, input_base(&input))?;
-            let pom = starter_pom(&app, &registry, &files)?;
-            project::write_generated(&output, Map::from([("pom.xml".into(), pom.into_bytes())]))?;
+            let app: App = load(&input)?;
+            let assets = portable::unpack(&app.project_files)?;
+            let pom = if let Some(pom) = declared_pom(&app, &assets)? {
+                pom
+            } else {
+                let registry = models::registry(None)?;
+                let files = lint::checked_compile(&app, &registry, input_base(&input))?;
+                starter_pom(&app, &registry, &files)?.into_bytes()
+            };
+            project::write_generated(&output, Map::from([("pom.xml".into(), pom)]))?;
             println!("Starter POM at {}", output.join("pom.xml").display());
             Ok(())
         }
         Command::Prepare { project } => project::prepare(&project),
         Command::Fetch { connector, version } => models::fetch(&connector, &version),
-        Command::Model { project } => {
-            println!(
-                "{}",
-                serde_json::to_string(&models::registry(project.as_deref())?)?
-            );
+        Command::Model { project, stdin } => {
+            let app = if stdin {
+                let mut yaml = Vec::new();
+                std::io::stdin().lock().read_to_end(&mut yaml)?;
+                serde_yaml::from_slice::<App>(&yaml).ok()
+            } else {
+                None
+            };
+            let registry = match app {
+                Some(app) => models::registry_for_app(project.as_deref(), &app)?,
+                None => models::registry(project.as_deref())?,
+            };
+            println!("{}", serde_json::to_string(&registry)?);
             Ok(())
         }
         Command::Validate {

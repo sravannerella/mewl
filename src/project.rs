@@ -8,14 +8,14 @@ use std::{collections::BTreeSet, fs, io::Read, path::{Component, Path, PathBuf},
 
 pub(super) const STARTER_RUNTIME: &str = "4.13.2";
 
-const RECEIPT: &str = "target/mewl-models.json";
+pub(super) const RECEIPT: &str = "target/mewl-models.json";
 const LEGACY_RECEIPT: &str = "target/rusty-models.json";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Receipt { pom_sha256: String, models: Vec<super::models::ModelKey> }
 
-fn safe_relative(path:&Path)->Result<()> {
+pub(super) fn safe_relative(path:&Path)->Result<()> {
     ensure!(!path.as_os_str().is_empty() && path.components().all(|c|matches!(c,Component::Normal(_))),"Unsafe path: {}",path.display());
     Ok(())
 }
@@ -80,7 +80,7 @@ pub(super) fn add_project_defaults(
     files: &mut Map<Vec<u8>>,
 ) -> Result<()> {
     const DESCRIPTOR: &str = "mule-artifact.json";
-    if !output.join(DESCRIPTOR).exists() {
+    if !files.contains_key(DESCRIPTOR) && !output.join(DESCRIPTOR).exists() {
         let input = source.map(|project| project.join(DESCRIPTOR)).filter(|path| path.exists());
         let mut descriptor: serde_json::Value = match input {
             Some(path) => serde_json::from_slice(&fs::read(path)?)?,
@@ -379,7 +379,13 @@ enum Xml {
 struct Snapshot { sha256:String, nodes:Vec<Xml> }
 #[derive(Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Manifest { format:String, source_files:Map<String>, xml_files:Map<Snapshot> }
+pub(super) struct Manifest {
+    format: String,
+    source_files: Map<String>,
+    xml_files: Map<Snapshot>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    project_files: Map<super::portable::File>,
+}
 
 fn qname(name:&str)->Result<()>{
     let mut it=name.split(':');
@@ -463,7 +469,7 @@ fn project_files(project:&Path)->Result<Map<Vec<u8>>>{
     for p in paths{files.insert(relative(project,&p)?,fs::read(p)?);}
     Ok(files)
 }
-fn mule_xml(name:&str)->bool{
+pub(super) fn mule_xml(name:&str)->bool{
     (name.starts_with("src/main/mule/")||name.starts_with("src/test/munit/"))&&name.ends_with(".xml")
 }
 fn snapshot(files: &Map<Vec<u8>>) -> Result<(Vec<u8>, usize)> {
@@ -475,7 +481,10 @@ fn snapshot(files: &Map<Vec<u8>>) -> Result<(Vec<u8>, usize)> {
     }
     let count = xml_files.len();
     ensure!(count != 0, "No Mule XML found");
-    let manifest = Manifest { format: "mewl-roundtrip-v1".into(), source_files, xml_files };
+    let manifest = Manifest {
+        format: "mewl-roundtrip-v1".into(), source_files, xml_files,
+        project_files: super::portable::capture(files),
+    };
     Ok((serde_yaml::to_string(&manifest)?.into_bytes(), count))
 }
 
@@ -501,7 +510,7 @@ pub(super) fn init(project: &Path) -> Result<()> {
         if !project.join(name).exists() {
             write_into(&project, Map::from([(
                 name.into(),
-                include_bytes!("templates/application.yaml").to_vec(),
+                include_bytes!("../sample/application.yaml").to_vec(),
             )]))?;
             println!("Created {name}");
         }
@@ -532,6 +541,40 @@ pub(super) fn init(project: &Path) -> Result<()> {
     };
     write_into(&project, Map::from([(name.into(), yaml)]))?;
     println!("Exported Mule YAML to {name}");
+    Ok(())
+}
+
+pub(super) fn generate_snapshot(manifest: Manifest, output: &Path) -> Result<()> {
+    check_snapshot_format(&manifest)?;
+    let mut files = super::portable::unpack(&manifest.project_files)?;
+    ensure!(files.contains_key("pom.xml"), "This snapshot requires its original project. Run mewl generate with --prepared pointing to it.");
+    for (name, entry) in manifest.xml_files {
+        ensure!(mule_xml(&name), "Expected a Mule XML snapshot path: {name}");
+        files.insert(name, to_xml(&entry.nodes)?);
+    }
+    add_project_defaults(None, output, &mut files)?;
+    write_generated(output, files)?;
+    println!("Generated Mule project files in {}", output.display());
+    Ok(())
+}
+
+pub(super) fn resolve_pom(pom: &[u8], assets: &Map<Vec<u8>>) -> Result<(Registry, Vec<u8>)> {
+    let directory = tempfile::tempdir()?;
+    validate_pom(pom)?;
+    let mut files = Map::from([("pom.xml".into(), pom.to_vec())]);
+    for (name, bytes) in assets.iter().filter(|(name, _)| name.starts_with(".mvn/")) {
+        files.insert(name.clone(), bytes.clone());
+    }
+    write_into(directory.path(), files)?;
+    prepare(directory.path())?;
+    let registry = super::models::registry(Some(directory.path()))?;
+    let receipt = fs::read(directory.path().join(RECEIPT))?;
+    Ok((registry, receipt))
+}
+
+pub(super) fn validate_pom(pom: &[u8]) -> Result<()> {
+    let document = roxmltree::Document::parse(std::str::from_utf8(pom)?)?;
+    ensure!(document.root_element().has_tag_name("project"), "Expected a Maven POM project element");
     Ok(())
 }
 

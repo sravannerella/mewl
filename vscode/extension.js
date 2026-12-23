@@ -54,9 +54,11 @@ function projectFor(file) {
 
 function readModel(document, token) {
   const project = projectFor(document.fileName);
-  const args = project ? ["model", "--project", project] : ["model"];
+  const source = document.getText();
+  const yaml = !project && /^dependencies\s*:/m.test(source) ? source : undefined;
+  const args = project ? ["model", "--project", project] : yaml ? ["model", "--stdin"] : ["model"];
   return new Promise(resolve => {
-    const child = cli(document, args, undefined, (error, stdout) => {
+    const child = cli(document, args, yaml, (error, stdout) => {
       cancellation.dispose();
       if (error || token.isCancellationRequested) {
         return resolve(null);
