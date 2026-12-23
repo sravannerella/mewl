@@ -25,6 +25,24 @@ Run these commands from your Mule project directory. For `plan`, `prepare`, `ins
 
 In a new directory, run `mewl .`, `mewl install`, and `mewl generate application.mewl`. The starter serves `GET /health` on port 8081. Set `MEWL_HOME` to choose the connector cache directory.
 
+## Start several projects
+
+Repeat `--project` for each app. Give each connector a pinned Maven coordinate.
+
+```sh
+mewl . --output projects \
+  --project 'salesforce-sapi,com.mulesoft.connectors:mule-salesforce-connector:12.1.2' \
+  --project 'composite-sapi,com.mulesoft.connectors:mule-salesforce-composite-connector:3.2.1' \
+  --project 'db-sapi=backend/db-sapi,org.mule.connectors:mule-db-connector:1.16.9,org.mule.connectors:mule-vm-connector:2.0.5,org.mule.connectors:mule-objectstore-connector:1.3.4'
+
+mewl generate --output projects \
+  --project salesforce-sapi \
+  --project composite-sapi \
+  --project db-sapi=backend/db-sapi
+```
+
+Init creates an editable `application.mewl` with a starter flow in each directory. Generate uses those files and writes a separate POM and Mule XML for each project. The default directory is the project name under `--output`. Use `name=path` to choose another directory. Named single-project init also accepts `--projectName` as an alias for `--name`.
+
 ## YAML layout
 
 Declare pinned Mule connectors as `group:artifact:version`. Each line can use a different group ID. This shorthand uses the `mule-plugin` classifier. The mapping form supports other classifiers, types, and scopes.
@@ -59,7 +77,7 @@ files:
           - logger: { message: Hello }
 ```
 
-Short names work when a single component matches the position. For example, use `logger` in steps or `listener` as a source when the HTTP connector is declared. Mewl checks the parent component for nested children. If several components match, validation lists the qualified names to choose from.
+Mule Core components support short names such as `logger` and `flow-ref`. Use qualified names such as `http:listener` and `vm:listener` for connector components. When a bare connector name has one match, VS Code offers a Quick Fix. When several match, validation lists the qualified choices.
 
 Use `- component: logger` for the expanded form, or `- logger: { message: Hello }` for shorthand. A component with no parameters can be written as `- logger`. Qualified names such as `core:logger` still work in either form.
 

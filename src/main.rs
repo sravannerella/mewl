@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod batch;
 mod import;
 mod lint;
 mod models;
@@ -33,8 +34,13 @@ enum Command {
     /// Start with YAML in a new directory or export an existing Mule project.
     #[command(name = ".")]
     Init {
-        #[arg(long)]
+        #[arg(long, alias = "projectName", conflicts_with = "projects")]
         name: Option<String>,
+        /// Repeat for each project. Format: NAME[=PATH][,GROUP:ARTIFACT:VERSION...]
+        #[arg(long = "project", value_name = "PROJECT")]
+        projects: Vec<String>,
+        #[arg(long, default_value = ".")]
+        output: PathBuf,
     },
     /// Remove this binary or an explicitly selected older prebuilt binary.
     Uninstall { binary: Option<PathBuf> },
@@ -105,6 +111,9 @@ enum Command {
     /// Generate Mule project files in the current directory.
     Generate {
         input: Option<PathBuf>,
+        /// Repeat for each initialized project. Format: NAME[=PATH]
+        #[arg(long = "project", value_name = "PROJECT", conflicts_with_all = ["input", "prepared"])]
+        projects: Vec<String>,
         #[arg(long)]
         prepared: Option<PathBuf>,
         #[arg(long, default_value = ".")]
@@ -1212,7 +1221,14 @@ fn install(input: &Path, stdin: bool) -> Result<()> {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Init { name } => project::init(Path::new("."), name.as_deref()),
+        Command::Init { name, projects, output } => {
+            if projects.is_empty() {
+                fs::create_dir_all(&output)?;
+                project::init(&output, name.as_deref())
+            } else {
+                batch::init(&projects, &output)
+            }
+        }
 
         Command::Uninstall { binary } => uninstall::run(binary),
         Command::Plan { input, output } => {
@@ -1250,14 +1266,7 @@ fn main() -> Result<()> {
             } else {
                 models::registry(project.as_deref())?
             };
-            if dependencies.is_empty() {
-                println!("{}", serde_json::to_string(&registry)?);
-            } else {
-                println!("{}", serde_json::to_string(&serde_json::json!({
-                    "modules": registry.modules,
-                    "alias_modules": registry.alias_modules(dependencies),
-                }))?);
-            }
+            println!("{}", serde_json::to_string(&registry)?);
             Ok(())
         }
         Command::Validate {
@@ -1278,10 +1287,12 @@ fn main() -> Result<()> {
         } => project::restore(&project, &input, &output),
         Command::Inspect { jar, cache } => inspect(&jar, &cache),
         Command::Emit { input, project } => generate(&input, Some(&project), &project),
-        Command::Generate {
-            input,
-            prepared,
-            output,
-        } => generate(&document_input(input, false)?, prepared.as_deref(), &output),
+        Command::Generate { input, projects, prepared, output } => {
+            if projects.is_empty() {
+                generate(&document_input(input, false)?, prepared.as_deref(), &output)
+            } else {
+                batch::generate(&projects, &output)
+            }
+        }
     }
 }

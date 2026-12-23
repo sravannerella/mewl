@@ -29,6 +29,8 @@ struct Diagnostic {
     line: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     column: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replacement: Option<String>,
 }
 
 impl Diagnostic {
@@ -39,6 +41,7 @@ impl Diagnostic {
             path: Vec::new(),
             line: None,
             column: None,
+            replacement: None,
         }
     }
 
@@ -532,16 +535,23 @@ impl ComponentNames<'_> {
                     (definition.role == role).then(|| format!("{prefix}:{name}"))
                 }).collect(),
             };
-            match identifiers.as_slice() {
-                [qualified] => node.component.clone_from(qualified),
-                [] => return vec![Diagnostic::new(
+            let core = format!("core:{name}");
+            if identifiers.contains(&core) {
+                node.component = core;
+            } else if identifiers.is_empty() {
+                return vec![Diagnostic::new(
                     "unknown-component",
                     format!("No {role:?} component named `{name}` here. Check the spelling or run mewl install."),
-                ).at(Key("component"))],
-                _ => return vec![Diagnostic::new(
-                    "ambiguous-component",
-                    format!("Component `{name}` is ambiguous. Use {}.", identifiers.join(" or ")),
-                ).at(Key("component"))],
+                ).at(Key("component"))];
+            } else {
+                let mut diagnostic = Diagnostic::new(
+                    "connector-namespace-required",
+                    format!("Connector component `{name}` needs a namespace. Use {}.", identifiers.join(" or ")),
+                ).at(Key("component"));
+                if let [qualified] = identifiers.as_slice() {
+                    diagnostic.replacement = Some(qualified.clone());
+                }
+                return vec![diagnostic];
             }
         }
 

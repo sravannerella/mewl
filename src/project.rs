@@ -512,6 +512,17 @@ pub(super) fn has_mule_xml(project: &Path) -> Result<bool> {
     Ok(paths.iter().any(|path| path.extension().is_some_and(|ext| ext == "xml")))
 }
 
+pub(super) fn starter_slug(project_name: &str) -> Result<String> {
+    let slug = project_name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>()
+        .join("-");
+    super::xml_name(&slug).context("Choose a project name starting with a letter")?;
+    Ok(slug)
+}
+
 pub(super) fn init(project: &Path, project_name: Option<&str>) -> Result<()> {
     let project = project.canonicalize()?;
     if !has_mule_xml(&project)? {
@@ -530,13 +541,7 @@ pub(super) fn init(project: &Path, project_name: Option<&str>) -> Result<()> {
         if !project.join(name).exists() {
             let starter = include_str!("../sample/application.mewl");
             let yaml = if let Some(project_name) = project_name {
-                let slug = project_name
-                    .split(|c: char| !c.is_ascii_alphanumeric())
-                    .filter(|part| !part.is_empty())
-                    .map(str::to_ascii_lowercase)
-                    .collect::<Vec<_>>()
-                    .join("-");
-                super::xml_name(&slug).context("Choose a project name starting with a letter")?;
+                let slug = starter_slug(project_name)?;
                 starter.replace("name: sample\n", &format!("name: {slug}\n"))
                     .replace("fileName: application.xml", &format!("fileName: {slug}.xml"))
             } else {

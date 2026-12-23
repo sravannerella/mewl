@@ -82,6 +82,7 @@ function activate(context) {
   const pending = new Map();
   const output = vscode.window.createOutputChannel("Mewl");
   const modelDocuments = new Map();
+  const connectorFixes = new Map();
 
   function cancel(uri) {
     const job = pending.get(uri.toString());
@@ -94,6 +95,7 @@ function activate(context) {
 
   function schedule(document) {
     cancel(document.uri);
+    connectorFixes.delete(document.uri.toString());
     if (!isApplication(document)) {
       diagnostics.delete(document.uri);
       return;
@@ -126,7 +128,16 @@ function activate(context) {
           return;
         }
         const yaml = parseDocument(source);
-        diagnostics.set(document.uri, report.diagnostics.map(item => editorDiagnostic(document, yaml, item)));
+        const fixes = [];
+        const items = report.diagnostics.map(item => {
+          const diagnostic = editorDiagnostic(document, yaml, item);
+          if (item.code === "connector-namespace-required" && typeof item.replacement === "string") {
+            fixes.push({ range: diagnostic.range, replacement: item.replacement });
+          }
+          return diagnostic;
+        });
+        connectorFixes.set(key, { version: document.version, fixes });
+        diagnostics.set(document.uri, items);
       });
     }, 250);
   }
@@ -207,15 +218,31 @@ function activate(context) {
     }),
     vscode.languages.registerCodeActionsProvider(mewlDocuments, {
       provideCodeActions(document, _range, context) {
-        const missing = context.diagnostics.filter(item => item.source === "Mewl" && item.code === "dependency-unresolved");
-        if (!missing.length) {
-          return [];
+        const reported = context.diagnostics.filter(item => item.source === "Mewl");
+        const missing = reported.filter(item => item.code === "dependency-unresolved");
+        const actions = [];
+        if (missing.length) {
+          const action = new vscode.CodeAction("Install Mewl dependencies", vscode.CodeActionKind.QuickFix);
+          action.command = { title: action.title, command: "mewl.install", arguments: [document.uri.toString()] };
+          action.diagnostics = missing;
+          action.isPreferred = true;
+          actions.push(action);
         }
-        const action = new vscode.CodeAction("Install Mewl dependencies", vscode.CodeActionKind.QuickFix);
-        action.command = { title: action.title, command: "mewl.install", arguments: [document.uri.toString()] };
-        action.diagnostics = missing;
-        action.isPreferred = true;
-        return [action];
+        const stored = connectorFixes.get(document.uri.toString());
+        if (stored?.version === document.version) {
+          for (const diagnostic of reported.filter(item => item.code === "connector-namespace-required")) {
+            const fix = stored.fixes.find(item => item.range.isEqual(diagnostic.range));
+            if (fix) {
+              const action = new vscode.CodeAction(`Use ${fix.replacement}`, vscode.CodeActionKind.QuickFix);
+              action.edit = new vscode.WorkspaceEdit();
+              action.edit.replace(document.uri, fix.range, fix.replacement);
+              action.diagnostics = [diagnostic];
+              action.isPreferred = true;
+              actions.push(action);
+            }
+          }
+        }
+        return actions;
       },
     }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
     vscode.languages.registerDocumentFormattingEditProvider(
@@ -250,6 +277,7 @@ function activate(context) {
     vscode.workspace.onDidChangeTextDocument(event => schedule(event.document)),
     vscode.workspace.onDidCloseTextDocument(document => {
       cancel(document.uri);
+      connectorFixes.delete(document.uri.toString());
       diagnostics.delete(document.uri);
       modelDocuments.delete(document.uri.toString());
     }),
@@ -273,13 +301,12 @@ function componentId(model, id, parent, role) {
   if (id.includes(":")) {
     return id;
   }
-  const matches = parent
-    ? parent.children.filter(name => name.endsWith(`:${id}`))
-    : (model.alias_modules ?? Object.keys(model.modules)).flatMap(prefix => {
-      const rule = model.modules[prefix]?.components[id];
-      return rule && (!role || rule.role === role) ? [`${prefix}:${id}`] : [];
-    });
-  return matches.length === 1 ? matches[0] : undefined;
+  const qualified = `core:${id}`;
+  if (parent) {
+    return parent.children.includes(qualified) ? qualified : undefined;
+  }
+  const rule = model.modules.core?.components[id];
+  return rule && (!role || rule.role === role) ? qualified : undefined;
 }
 
 function componentRule(model, id, parent, role) {
