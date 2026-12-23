@@ -23,7 +23,7 @@ Run these commands from your Mule project directory. For `plan`, `prepare`, `ins
 
 | Step | Command | Result |
 | --- | --- | --- |
-| Start or import | `mewl .` | Creates starter YAML and its DataWeave file, or exports an existing Mule project. |
+| Start or import | `mewl .` | Creates a starter or exports an existing Mule project. Adds project agent guidance in `AGENT.md`. |
 | Start a named project | `mewl . --name order-api` | Creates `order-api.mewl` with an `order-api.xml` flow file. |
 | Include starter configuration | `mewl . --name order-api --with-config` | Stores HTTP host, port, and path in `resources/config/common.yaml` and uses property references in the starter. |
 | Add connectors while initializing | `mewl . --with-deps salesforce,database,vm` | Adds nicknames or pinned coordinates to the document. |
@@ -109,7 +109,7 @@ Mule Core components support short names such as `logger` and `flow-ref`. Use qu
 
 Use the component name as the key and its parameters as the value. Write `logger: {}` for a component without parameters. Optional metadata such as `description` sits beside the component key.
 
-Transform accepts DataWeave paths relative to `resources/`. A script can also use an inline `{ text: ... }` object.
+Transform accepts DataWeave paths relative to `resources/`, a scalar such as `httpStatus: 500`, or an inline expression such as `payload: "#[payload.name]"`. Use `{ text: ... }` for a full inline DataWeave script and `{ resource: ... }` when a file path doesn’t end in `.dwl`.
 
 ```yaml
 - transform:
@@ -117,6 +117,7 @@ Transform accepts DataWeave paths relative to `resources/`. A script can also us
     attributes: dw/attributes.dwl
     variables:
       orderId: dw/order-id.dwl
+      httpStatus: 500
 - choice:
     when:
       - expression: "#[payload != null]"
@@ -144,7 +145,7 @@ Put resource files under `resources/` and reference them directly from component
 
 ## Import an existing project
 
-Run `mewl .` beside the existing `pom.xml` and `src/main/mule`. Mewl uses the Maven artifact ID to name the file and writes only `<project-name>.mewl`. Existing Mewl documents are reused as-is. Unsupported XML produces an error before a file is written. Configurations within an existing XML file are represented by that file's `configs` list.
+Run `mewl .` beside the existing `pom.xml` and `src/main/mule`. Mewl uses the Maven artifact ID to name the file and writes `<project-name>.mewl` with project agent guidance. Existing Mewl documents and agent guidance are reused. Unsupported XML produces an error before a file is written. Configurations within an existing XML file are represented by that file's `configs` list.
 
 After editing the export, run `mewl generate` in the same project. Each listed XML file is updated in place. Run `mewl reverse . --output backup.mewl` to explicitly create a structural snapshot and its `.mewl/` assets for round-trip export.
 
@@ -152,7 +153,7 @@ After editing the export, run `mewl generate` in the same project. Each listed X
 
 Install the VSIX and open a Mewl YAML file. Files ending in `.mewl` open in **Mewl** language mode and use the Mewl formatter. Rename older files, such as `application.yaml`, to `application.mewl` to enable editor support. The file contents still use YAML syntax.
 
-With Mewl CLI 0.7 or later installed, click the refresh icon in the Mewl editor toolbar to install dependencies and check the YAML. Unresolved dependencies offer an **Install Mewl dependencies** Quick Fix. Use **Ctrl+Space** for completions. Click the book icon to view the application’s model beside the editor. Hover and choose **View model docs** for a component, or Ctrl/Cmd-click a resource path to open the file. See the [extension setup guide](vscode/README.md).
+With Mewl CLI 0.7 or later installed, click the refresh icon in the Mewl editor toolbar to install dependencies and check the YAML. Unresolved dependencies offer an **Install Mewl dependencies** Quick Fix. Use **Ctrl+Space** for completions. Click the book icon to browse the application’s connector documentation beside the editor. Expand a component to see its parameters, defaults, and allowed values. Hover and choose **View model docs** for a component, or Ctrl/Cmd-click a resource path to open the file. See the [extension setup guide](vscode/README.md).
 
 ## Uninstall
 

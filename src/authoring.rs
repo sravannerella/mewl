@@ -99,8 +99,12 @@ fn attributes(body: Map<Value>) -> Result<Map<String>> {
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 enum Script {
-    File(String),
+    String(String),
     Inline(InlineScript),
+    Resource(ResourceScript),
+    Number(serde_yaml::Number),
+    Boolean(bool),
+    Null(()),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -111,23 +115,53 @@ struct InlineScript {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct ResourceScript {
+    resource: String,
+}
+
+fn dataweave_path(value: &str) -> bool {
+    !value.contains(['\r', '\n']) &&
+        value.rsplit_once('.').is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("dwl"))
+}
+
+fn literal_script(source: impl std::fmt::Display) -> String {
+    format!("%dw 2.0\noutput application/java\n---\n{source}")
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Branch {
     expression: String,
     steps: Vec<Node>,
 }
 
-fn script_node(name: &str, script: Script, variable: Option<String>) -> Node {
+fn script_node(name: &str, script: Script, variable: Option<String>) -> Result<Node> {
     let mut value = node(name, Map::new(), Vec::new());
     if let Some(variable) = variable {
         value.attrs.insert("variableName".into(), variable);
     }
     match script {
-        Script::File(resource) => {
+        Script::String(resource) if dataweave_path(&resource) => {
             value.attrs.insert("resource".into(), resource);
         }
+        Script::Resource(script) => {
+            value.attrs.insert("resource".into(), script.resource);
+        }
+        Script::String(text) if text.trim_start().starts_with("%dw") => value.text = Some(text),
+        Script::String(text) => {
+            let trimmed = text.trim();
+            let source = match trimmed.strip_prefix("#[").and_then(|expression| expression.strip_suffix(']')) {
+                Some(expression) => literal_script(expression),
+                None => literal_script(serde_json::to_string(&text)?.replace("$(", "\\$(")),
+            };
+            value.text = Some(source);
+        }
         Script::Inline(script) => value.text = Some(script.text),
+        Script::Number(number) => value.text = Some(literal_script(number)),
+        Script::Boolean(boolean) => value.text = Some(literal_script(boolean)),
+        Script::Null(()) => value.text = Some(literal_script("null")),
     }
-    value
+    Ok(value)
 }
 
 pub(super) fn lower(component: String, mut body: Map<Value>) -> Result<Node> {
@@ -136,10 +170,10 @@ pub(super) fn lower(component: String, mut body: Map<Value>) -> Result<Node> {
     if canonical == "ee:transform" {
         let mut message = Vec::new();
         if let Some(payload) = take(&mut body, "payload")? {
-            message.push(script_node("ee:set-payload", payload, None));
+            message.push(script_node("ee:set-payload", payload, None)?);
         }
         if let Some(attributes) = take(&mut body, "attributes")? {
-            message.push(script_node("ee:set-attributes", attributes, None));
+            message.push(script_node("ee:set-attributes", attributes, None)?);
         }
         if !message.is_empty() {
             children.push(node("ee:message", Map::new(), message));
@@ -148,11 +182,7 @@ pub(super) fn lower(component: String, mut body: Map<Value>) -> Result<Node> {
             let outputs = variables
                 .into_iter()
                 .map(|(name, script)| {
-                    Ok(script_node(
-                        "ee:set-variable",
-                        from_value(script)?,
-                        Some(from_value(name)?),
-                    ))
+                    script_node("ee:set-variable", from_value(script)?, Some(from_value(name)?))
                 })
                 .collect::<Result<_>>()?;
             children.push(node("ee:variables", Map::new(), outputs));
@@ -258,7 +288,8 @@ fn script(node: &Node, variable: bool) -> Option<Script> {
         return None;
     }
     match (node.attrs.get("resource"), node.text.as_ref()) {
-        (Some(file), None) => Some(Script::File(file.clone())),
+        (Some(file), None) if dataweave_path(file) => Some(Script::String(file.clone())),
+        (Some(file), None) => Some(Script::Resource(ResourceScript { resource: file.clone() })),
         (None, Some(text)) => Some(Script::Inline(InlineScript { text: text.clone() })),
         _ => None,
     }

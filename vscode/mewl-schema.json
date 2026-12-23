@@ -41,9 +41,9 @@
     "ee:transform": {
       "alias": "transform",
       "properties": {
-        "payload": { "type": "String or Object", "format": "dataweave", "description": "DataWeave file under resources, or an object with inline text for the new payload." },
-        "attributes": { "type": "String or Object", "format": "dataweave", "description": "DataWeave file under resources, or an object with inline text for the new message attributes." },
-        "variables": { "type": "Object", "format": "dataweave-map", "description": "Maps each variable name to a DataWeave file or inline script." }
+        "payload": { "type": "Scalar or Object", "format": "dataweave", "description": "A DataWeave file, inline expression, scalar value, or an object with inline text for the new payload." },
+        "attributes": { "type": "Scalar or Object", "format": "dataweave", "description": "A DataWeave file, inline expression, scalar value, or an object with inline text for the new message attributes." },
+        "variables": { "type": "Object", "format": "dataweave-map", "description": "Maps each variable name to a DataWeave file, inline expression, or scalar value." }
       }
     },
     "http:listener-config": {

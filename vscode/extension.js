@@ -5,6 +5,7 @@ const vscode = require("vscode");
 const { isMap, isPair, isScalar, isSeq, parseDocument, visit } = require("yaml");
 
 const authoring = require("./mewl-schema.json");
+const { renderModel } = require("./model-preview");
 const { documentKind, formatYaml } = require("./language");
 
 const mewlDocuments = { language: "mewl", scheme: "file" };
@@ -82,7 +83,6 @@ function activate(context) {
   const diagnostics = vscode.languages.createDiagnosticCollection("mewl");
   const pending = new Map();
   const output = vscode.window.createOutputChannel("Mewl");
-  const modelDocuments = new Map();
   const diagnosticFixes = new Map();
 
   function cancel(uri) {
@@ -193,31 +193,15 @@ function activate(context) {
         vscode.window.showWarningMessage("Install dependencies to view the connector model.");
         return;
       }
-      const options = { viewColumn: vscode.ViewColumn.Beside, preview: false, preserveFocus: true };
-      if (!field) {
-        const modelUri = vscode.Uri.from({ scheme: "mewl-model",
-          path: `/${path.basename(document.fileName, ".mewl")}-model.json`,
-          query: JSON.stringify([document.uri.toString(), document.version, Date.now()]) });
-        modelDocuments.set(modelUri.toString(), JSON.stringify(model, null, 2));
-        await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(modelUri), options);
+      const project = path.basename(document.fileName, ".mewl");
+      const rule = field && componentRule(model, field.component, parentRule(model, field.ancestors));
+      if (field && !rule) {
         return;
       }
-      const rule = componentRule(model, field.component, parentRule(model, field.ancestors));
-      if (!rule) {
-        return;
-      }
-      const module = model.modules[field.component.split(":")[0]];
-      const coordinate = module?.dependency;
-      const version = coordinate ? ` (${coordinate.version})` : "";
-      const modelUri = vscode.Uri.from({ scheme: "mewl-model", path: `/${field.component.replace(":", "-")}${version}.json`,
-        query: JSON.stringify([uri, field.ancestors, document.version, Date.now()]) });
-      modelDocuments.set(modelUri.toString(), JSON.stringify({
-        component: field.component,
-        ...(coordinate && { dependency: coordinate }),
-        ...(module && { namespace: module.namespace, schema: module.schema }),
-        ...rule,
-      }, null, 2));
-      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(modelUri), options);
+      const panel = vscode.window.createWebviewPanel("mewl.connectorModel", field?.component ?? `${project} model`,
+        { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
+        { enableFindWidget: true, localResourceRoots: [] });
+      panel.webview.html = renderModel(project, model, field && { component: field.component, rule });
     } finally {
       cancellation.dispose();
     }
@@ -305,9 +289,6 @@ function activate(context) {
     vscode.languages.registerDocumentLinkProvider(mewlDocuments, { provideDocumentLinks: fileLinks }),
     vscode.commands.registerCommand("mewl.resolveReference", resolveReference),
     vscode.commands.registerCommand("mewl.rememberBy", rememberBy),
-    vscode.workspace.registerTextDocumentContentProvider("mewl-model", {
-      provideTextDocumentContent: uri => modelDocuments.get(uri.toString()),
-    }),
     vscode.languages.registerCodeActionsProvider(mewlDocuments, {
       provideCodeActions(document, _range, context) {
         const reported = context.diagnostics.filter(item => item.source === "Mewl");
@@ -406,7 +387,6 @@ function activate(context) {
       cancel(document.uri);
       diagnosticFixes.delete(document.uri.toString());
       diagnostics.delete(document.uri);
-      modelDocuments.delete(document.uri.toString());
     }),
     vscode.workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration("mewl")) {

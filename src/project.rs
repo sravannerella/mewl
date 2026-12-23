@@ -734,6 +734,22 @@ pub(super) fn starter(name: &str) -> Result<(App, Map<Vec<u8>>)> {
     Ok((app, files))
 }
 
+pub(super) fn add_agent_guides(project: &Path, files: &mut Map<Vec<u8>>) -> Result<()> {
+    for (name, content) in [
+        ("AGENT.md", include_bytes!("templates/AGENT.md").as_slice()),
+        ("AGENTS.md", b"# Project guidance\n\nRead and follow [AGENT.md](AGENT.md) for working on this Mewl project.\n".as_slice()),
+    ] {
+        match fs::symlink_metadata(project.join(name)) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                files.insert(name.into(), content.to_vec());
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool, dependencies: &[super::DependencyReference], api: Option<ApiKind>) -> Result<()> {
     let project = project.canonicalize()?;
     if let Some(existing) = super::first_document(&project)? {
@@ -744,6 +760,9 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
             if !dependencies.is_empty() {
                 add_dependencies(&path, dependencies)?;
             }
+            let mut files = Map::new();
+            add_agent_guides(&project, &mut files)?;
+            write_into(&project, files)?;
             println!("Using existing {}", existing.display());
             return Ok(());
         }
@@ -752,6 +771,9 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
             if !dependencies.is_empty() {
                 add_dependencies(&path, dependencies)?;
             }
+            let mut files = Map::new();
+            add_agent_guides(&project, &mut files)?;
+            write_into(&project, files)?;
             println!("Using existing {}. Rename it to .mewl to enable the Mewl editor.", existing.display());
             return Ok(());
         }
@@ -774,7 +796,9 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
         super::xml_name(&app.name).context("Invalid Maven artifactId for the .mewl filename")?;
         merge_dependencies(&mut app, dependencies)?;
         let filename = format!("{}.mewl", app.name);
-        write_into(&project, Map::from([(filename.clone(), serde_yaml::to_string(&app)?.into_bytes())]))?;
+        let mut output = Map::from([(filename.clone(), serde_yaml::to_string(&app)?.into_bytes())]);
+        add_agent_guides(&project, &mut output)?;
+        write_into(&project, output)?;
         println!("Created {filename}");
         return Ok(());
     }
@@ -793,6 +817,7 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
     }
     let filename = format!("{}.mewl", app.name);
     files.insert(filename.clone(), serde_yaml::to_string(&app)?.into_bytes());
+    add_agent_guides(&project, &mut files)?;
     write_into(&project, files)?;
     println!("Created {filename}");
     println!("Run mewl generate {filename} to create the Mule project.");

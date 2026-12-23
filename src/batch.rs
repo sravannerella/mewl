@@ -140,7 +140,12 @@ pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common:
         let filename = format!("{name}.mewl");
         let yaml = serde_yaml::to_string(&app)?.into_bytes();
         let input = directory.join(&filename);
+        let mut guides = Map::new();
+        project::add_agent_guides(&directory, &mut guides)?;
         if input.is_file() && fs::read(&input)? == yaml {
+            if !guides.is_empty() {
+                starters.push((directory, None, guides));
+            }
             continue;
         }
         ensure!(
@@ -153,11 +158,14 @@ pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common:
             directory.display()
         );
         files.insert(filename.clone(), yaml);
-        starters.push((directory, filename, files));
+        files.extend(guides);
+        starters.push((directory, Some(filename), files));
     }
     for (directory, filename, files) in starters {
         project::write_generated(&directory, files)?;
-        println!("Created {}", directory.join(filename).display());
+        if let Some(filename) = filename {
+            println!("Created {}", directory.join(filename).display());
+        }
     }
     Ok(())
 }

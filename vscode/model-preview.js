@@ -1,0 +1,124 @@
+const authoring = require("./mewl-schema.json");
+
+const htmlEntities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+const escape = value => String(value).replace(/[&<>"']/g, char => htmlEntities[char]);
+const code = value => `<code>${escape(value)}</code>`;
+const roles = { config: "Configuration", source: "Source", processor: "Processor", child: "Nested component" };
+
+function parameterTable(component, rule) {
+  const required = new Set(rule.required);
+  const fields = authoring.components[component]?.properties ?? {};
+  const names = [...new Set([...required, ...(rule.optional ?? []), ...Object.keys(fields)])];
+  if (!names.length) {
+    return "";
+  }
+  const rows = names.map(name => {
+    const parameter = rule.parameters?.[name];
+    const field = fields[name];
+    const details = [
+      parameter?.description ?? field?.description,
+      parameter?.default != null && `Default: ${parameter.default}`,
+    ].filter(Boolean).map(value => `<div>${escape(value)}</div>`);
+    const choices = parameter?.choices ?? field?.choices;
+    if (choices?.length) {
+      details.push(`<div>Values: ${choices.map(code).join(", ")}</div>`);
+    }
+    if (parameter?.literal_only) {
+      details.push("<div>Literal values only</div>");
+    }
+    return `<tr><th scope="row">${code(name)}${required.has(name) ? '<span class="required">Required</span>' : ""}</th>
+      <td>${escape(parameter?.type ?? field?.type ?? "—")}</td><td>${details.join("") || "—"}</td></tr>`;
+  }).join("");
+  return `<table aria-label="Parameters"><thead><tr><th>Parameter</th><th>Type</th><th>Details</th></tr></thead>
+    <tbody>${rows}</tbody></table>`;
+}
+
+function componentDetails(component, rule) {
+  const required = new Set(rule.required_children);
+  const children = [...new Set([...required, ...(rule.children ?? [])])];
+  const childList = children.length
+    ? `<p><strong>Child components</strong> ${children.map(child => code(child) + (required.has(child) ? ' <span class="required">Required</span>' : "")).join(", ")}</p>`
+    : "";
+  const configTypes = rule.allowed_config_types?.length
+    ? `<p><strong>Compatible configurations</strong> ${rule.allowed_config_types.map(code).join(", ")}</p>`
+    : "";
+  const nested = Object.entries(rule.children_by_element ?? {}).map(([name, child]) => {
+    const parameters = parameterTable(name, child);
+    return parameters ? `<details><summary>Parameters for ${code(name)}</summary>${parameters}</details>` : "";
+  }).join("");
+  const parameters = parameterTable(component, rule);
+  return `<div class="component">
+    ${parameters || "<p>No parameters.</p>"}
+    ${configTypes}${childList}${rule.allows_text ? "<p>Accepts inline text.</p>" : ""}${nested}
+  </div>`;
+}
+
+function document(title, content) {
+  return `<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>${escape(title)}</title>
+<style>
+  body { padding: 24px clamp(16px, 4vw, 44px) 36px; color: var(--vscode-editor-foreground); background: var(--vscode-editor-background); font-family: var(--vscode-font-family, system-ui); line-height: 1.5; overflow-wrap: anywhere; }
+  main { max-width: 960px; margin: auto; }
+  h1 { margin: 0 0 .2em; font-size: 1.9em; font-weight: 650; }
+  h2 { margin: 0; font-size: 1.35em; }
+  p { margin: .6em 0; }
+  nav { display: flex; flex-wrap: wrap; gap: .4em 1em; margin: 1.25em 0; }
+  section { margin-top: 1.7em; }
+  a { color: var(--vscode-textLink-foreground); }
+  summary { padding: .55em .4em; cursor: pointer; }
+  summary:hover { background: var(--vscode-list-hoverBackground); }
+  summary:focus-visible, a:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+  details { border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); }
+  .role, .coordinate { color: var(--vscode-descriptionForeground); }
+  .role, .required { margin-left: .65em; font-size: .85em; }
+  .required { color: var(--vscode-editorInfo-foreground); }
+  .component { padding: .25em 0 1em .6em; }
+  code { font-family: var(--vscode-editor-font-family, monospace); }
+  table { width: 100%; border-collapse: collapse; margin: .6em 0 .9em; font-size: .95em; }
+  th, td { border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); text-align: left; padding: .45em .6em; vertical-align: top; }
+  thead { background: var(--vscode-editor-inactiveSelectionBackground); }
+  tbody th { font-weight: normal; }
+  dl { margin: 1em 0; }
+  dt { font-weight: 600; margin-top: .5em; }
+  dd { margin-left: 0; }
+</style></head><body><main>${content}</main></body></html>`;
+}
+
+function coordinate(module) {
+  const dependency = module?.dependency;
+  return dependency ? code([dependency.group, dependency.artifact, dependency.version].join(":")) : "";
+}
+
+function renderModel(project, model, selected) {
+  if (selected) {
+    const { component, rule } = selected;
+    const module = model.modules[component.split(":")[0]];
+    const origin = coordinate(module);
+    const metadata = [
+      ["Namespace", module?.namespace],
+      ["XML schema", module?.schema],
+    ].filter(([, value]) => value).map(([label, value]) => `<dt>${label}</dt><dd>${code(value)}</dd>`).join("");
+    return document(component, `<h1>${code(component)}</h1><p>${escape(roles[rule.role] ?? rule.role)}</p>
+      ${origin ? `<p class="coordinate">${origin}</p>` : ""}
+      ${componentDetails(component, rule)}
+      ${metadata ? `<details><summary>XML reference</summary><dl>${metadata}</dl></details>` : ""}`);
+  }
+  const modules = Object.entries(model.modules);
+  const navigation = modules.map(([prefix], index) => `<a href="#connector-${index}">${escape(prefix)}</a>`).join("");
+  const sections = modules.map(([prefix, module], index) => {
+    const origin = coordinate(module);
+    const components = Object.entries(module.components).map(([name, rule]) => {
+      const component = `${prefix}:${name}`;
+      return `<details><summary>${code(name)}<span class="role">${escape(roles[rule.role] ?? rule.role)}</span></summary>
+        ${componentDetails(component, rule)}</details>`;
+    }).join("");
+    return `<section id="connector-${index}"><h2>${escape(prefix)}</h2>
+      ${origin ? `<p class="coordinate">${origin}</p>` : ""}${components}</section>`;
+  }).join("");
+  return document(`${project} connector model`, `<h1>Connector model</h1><p>${escape(project)}</p>
+    <nav aria-label="Connectors">${navigation}</nav>${sections}`);
+}
+
+module.exports = { renderModel };
