@@ -1,8 +1,8 @@
 const { execFile } = require("node:child_process");
-const { existsSync, readdirSync } = require("node:fs");
+const { existsSync, readdirSync, statSync } = require("node:fs");
 const path = require("node:path");
 const vscode = require("vscode");
-const { isMap, isPair, isSeq, parseDocument, visit } = require("yaml");
+const { isMap, isPair, isScalar, isSeq, parseDocument, visit } = require("yaml");
 
 const authoring = require("./mewl-schema.json");
 const { documentKind, formatYaml } = require("./language");
@@ -179,9 +179,11 @@ function activate(context) {
   }
 
   async function openModel(uri, field) {
-    const document = vscode.workspace.textDocuments.find(open => open.uri.toString() === uri);
-    if (!document || !isApplication(document) || typeof field?.component !== "string" ||
-        !Array.isArray(field.ancestors)) {
+    const document = uri
+      ? vscode.workspace.textDocuments.find(open => open.uri.toString() === uri)
+      : vscode.window.activeTextEditor?.document;
+    if (!document || !isApplication(document) || (field &&
+        (typeof field.component !== "string" || !Array.isArray(field.ancestors)))) {
       return;
     }
     const cancellation = new vscode.CancellationTokenSource();
@@ -189,6 +191,15 @@ function activate(context) {
       const model = await readModel(document, cancellation.token);
       if (!model) {
         vscode.window.showWarningMessage("Install dependencies to view the connector model.");
+        return;
+      }
+      const options = { viewColumn: vscode.ViewColumn.Beside, preview: false, preserveFocus: true };
+      if (!field) {
+        const modelUri = vscode.Uri.from({ scheme: "mewl-model",
+          path: `/${path.basename(document.fileName, ".mewl")}-model.json`,
+          query: JSON.stringify([document.uri.toString(), document.version, Date.now()]) });
+        modelDocuments.set(modelUri.toString(), JSON.stringify(model, null, 2));
+        await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(modelUri), options);
         return;
       }
       const rule = componentRule(model, field.component, parentRule(model, field.ancestors));
@@ -199,14 +210,14 @@ function activate(context) {
       const coordinate = module?.dependency;
       const version = coordinate ? ` (${coordinate.version})` : "";
       const modelUri = vscode.Uri.from({ scheme: "mewl-model", path: `/${field.component.replace(":", "-")}${version}.json`,
-        query: JSON.stringify([uri, field.ancestors]) });
+        query: JSON.stringify([uri, field.ancestors, document.version, Date.now()]) });
       modelDocuments.set(modelUri.toString(), JSON.stringify({
         component: field.component,
         ...(coordinate && { dependency: coordinate }),
         ...(module && { namespace: module.namespace, schema: module.schema }),
         ...rule,
       }, null, 2));
-      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(modelUri), { preview: true });
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(modelUri), options);
     } finally {
       cancellation.dispose();
     }
@@ -242,11 +253,12 @@ function activate(context) {
       vscode.window.showWarningMessage("Mewl couldn’t replace the connector reference.");
       return;
     }
+    const nickname = fix.nickname.split(":")[0];
     const answer = await vscode.window.showInformationMessage(
-      `Remember "${fix.nickname}" as a nickname for ${coordinate}?`, "Remember", "Skip",
+      `Remember "${nickname}" as a nickname for ${coordinate}?`, "Remember", "Skip",
     );
     if (answer === "Remember") {
-      remember(document, fix.nickname, coordinate);
+      remember(document, nickname, coordinate);
     }
   }
 
@@ -289,6 +301,8 @@ function activate(context) {
     vscode.commands.registerCommand("mewl.refresh", refresh),
     vscode.commands.registerCommand("mewl.install", install),
     vscode.commands.registerCommand("mewl.openModel", openModel),
+    vscode.commands.registerCommand("mewl.showModel", () => openModel()),
+    vscode.languages.registerDocumentLinkProvider(mewlDocuments, { provideDocumentLinks: fileLinks }),
     vscode.commands.registerCommand("mewl.resolveReference", resolveReference),
     vscode.commands.registerCommand("mewl.rememberBy", rememberBy),
     vscode.workspace.registerTextDocumentContentProvider("mewl-model", {
@@ -373,6 +387,19 @@ function activate(context) {
         return model && version === document.version ? modelHover(document, field, model) : undefined;
       },
     }),
+    vscode.workspace.onDidSaveTextDocument(document => {
+      if (!isApplication(document) || !document.getText().includes("${")) {
+        return;
+      }
+      cli(document, ["sync-properties", document.fileName], undefined, (error, stdout, stderr) => {
+        if (stdout.trim()) { output.appendLine(stdout.trim()); }
+        if (error) {
+          output.appendLine(stderr.trim() || error.message);
+          vscode.window.showWarningMessage("Mewl couldn’t update common.yaml. See the Mewl output channel.");
+        }
+        schedule(document);
+      });
+    }),
     vscode.workspace.onDidOpenTextDocument(schedule),
     vscode.workspace.onDidChangeTextDocument(event => schedule(event.document)),
     vscode.workspace.onDidCloseTextDocument(document => {
@@ -391,7 +418,49 @@ function activate(context) {
   refresh();
 }
 
-const roles = { source: "source", configs: "config", components: "config", steps: "processor", children: "child", otherwise: "processor" };
+function fileLinks(document) {
+  if (!isApplication(document)) {
+    return [];
+  }
+  const directory = path.dirname(document.fileName);
+  const project = projectFor(document.fileName) ?? directory;
+  const links = [];
+  visit(parseDocument(document.getText()), {
+    Scalar(key, scalar, parents) {
+      const value = scalar.value;
+      const pair = parents.at(-1);
+      if (typeof value !== "string" || !scalar.range || key === "key" ||
+          value.includes("${") || value.includes("\0") || (!path.isAbsolute(value) && /^[A-Za-z][\w+.-]*:/.test(value))) {
+        return;
+      }
+      const field = isPair(pair) && pair.key?.value;
+      const resource = ["resource", "file", "api", "raml", "payload", "attributes"].includes(field) ||
+        /\.(dwl|raml|yaml|yml|xml|properties)$/i.test(value);
+      if (!resource && field !== "fileName") {
+        return;
+      }
+      const roots = field === "fileName"
+        ? [path.join(project, "src/main/mule")]
+        : [path.join(directory, "resources"), path.join(project, "src/main/resources"), directory];
+      const candidates = path.isAbsolute(value) ? [value] : roots.map(root => path.resolve(root, value));
+      const file = candidates.find(candidate => {
+        try {
+          return statSync(candidate, { throwIfNoEntry: false })?.isFile();
+        } catch {
+          return false;
+        }
+      });
+      if (file) {
+        const [start, end] = scalar.range;
+        links.push(new vscode.DocumentLink(new vscode.Range(document.positionAt(start), document.positionAt(end)),
+          vscode.Uri.file(file)));
+      }
+    },
+  });
+  return links;
+}
+
+const roles = { source: "source", configs: "config", components: "config", steps: "processor", routes: "processor", children: "child", otherwise: "processor" };
 const aliases = new Map(Object.entries(authoring.components)
   .filter(([, spec]) => spec.alias).map(([name, spec]) => [spec.alias, name]));
 
@@ -404,11 +473,11 @@ function componentId(model, id, parent, role) {
     return id;
   }
   const qualified = aliases.get(id) ?? `core:${id}`;
-  if (parent) {
-    return parent.children.includes(qualified) ? qualified : undefined;
-  }
   const [prefix, name] = qualified.split(":");
   const rule = model.modules[prefix]?.components[name];
+  if (parent) {
+    return parent.children.includes(qualified) || (parent.processorScope && rule?.role === "processor") ? qualified : undefined;
+  }
   return rule && (!role || rule.role === role) ? qualified : undefined;
 }
 
@@ -418,8 +487,11 @@ function componentRule(model, id, parent, role) {
     return undefined;
   }
   const colon = qualified.indexOf(":");
-  return parent?.children_by_element?.[qualified] ??
+  const rule = parent?.children_by_element?.[qualified] ??
     model.modules[qualified.slice(0, colon)]?.components[qualified.slice(colon + 1)];
+  const scope = authoring.processorScopes.includes(qualified) ||
+    authoring.components[qualified]?.properties?.steps?.format === "steps";
+  return rule && scope ? { ...rule, processorScope: true } : rule;
 }
 
 function componentShape(map) {
@@ -675,8 +747,10 @@ function roleComponents(model, role) {
       .map(([name]) => `${prefix}:${name}`));
 }
 
-function compactComponentItems(model, { parent, role, prefix, inlineSource, addDash }, position, line) {
-  const names = parent ? parent.children : roleComponents(model, role);
+function compactComponentItems(model, { parent, role, prefix, inlineSource, addDash, route }, position, line) {
+  const names = parent
+    ? [...new Set([...parent.children, ...(parent.processorScope ? roleComponents(model, "processor") : [])])]
+    : roleComponents(model, role);
   return names.map(name => {
     const short = authoring.components[name]?.alias ?? name.slice(name.indexOf(":") + 1);
     const spelling = !prefix.includes(":") && componentId(model, short, parent, role) === name ? short : name;
@@ -691,9 +765,9 @@ function compactComponentItems(model, { parent, role, prefix, inlineSource, addD
     const flowSource = inlineSource && !nested;
     const spacing = /^\s*(?:-\s*){1,2}$/.test(line) && line.endsWith("-") || (flowSource && !prefix && line.endsWith(":")) ? " " : "";
     const snippet = new vscode.SnippetString().appendText(
-      spacing + (sourceBlock ? "\n  " : flowSource ? "{ " : addDash ? "- " : ""),
+      spacing + (sourceBlock ? "\n  " : flowSource ? "{ " : route ? (addDash ? "- - " : "- ") : addDash ? "- " : ""),
     );
-    const indentation = /^\s*-\s+-/.test(line) ? "    " :
+    const indentation = route || /^\s*-\s+-/.test(line) ? "    " :
       sourceBlock || addDash || /^\s*-/.test(line) ? "  " : "";
     if (!flowSource && shorthand && (shorthand.alias || shorthand.properties.when || shorthand.properties.routes)) {
       snippet.appendText(`${spelling}:\n${indentation}  `).appendTabstop(0);
@@ -838,6 +912,8 @@ function completions(document, position, model) {
   let values;
   let resourcePrefix;
   let branchStart;
+  let routeContext;
+  let handlerStart;
   visit(yaml, {
     Seq(_key, sequence, parents) {
       const routes = parents.at(-2);
@@ -849,7 +925,7 @@ function completions(document, position, model) {
       const [start, , end] = sequence.range;
       if (routeEntry && cursor >= start &&
           (cursor <= end || !source.slice(end, cursor - fragment.length).trim())) {
-        componentContext = { role: "processor", prefix: routeEntry[1] };
+        routeContext = { role: "processor", prefix: routeEntry[1] };
       }
     },
     Pair(_key, pair, parents) {
@@ -877,6 +953,30 @@ function completions(document, position, model) {
       const owner = ancestorComponents(parents).at(-1);
       const ownerId = owner && componentId(model, owner.component, undefined, owner.role);
       const childName = ownerId && authoring.components[ownerId]?.properties?.[field]?.component;
+      const routeField = ownerId && authoring.components[ownerId]?.properties?.[field]?.format === "routes";
+      if (routeField && !trailingText) {
+        const first = isSeq(pair.value) && document.positionAt(pair.value.range[0]).character;
+        if (entry && (position.line > key.line) && (following || first === indent && cursor <= end)
+            && !isSeq(pair.value?.items?.at(-1))) {
+          routeContext = { role: "processor", prefix: entry[1], route: true };
+        } else if (!fragment && following && (first === false || first === indent)) {
+          routeContext = { role: "processor", prefix: "", route: true, addDash: true };
+        }
+      }
+      if (field === "on_error" && !trailingText && (following || position.line > key.line && cursor <= end)) {
+        if (entry && (!isSeq(pair.value) || indent === document.positionAt(pair.value.range[0]).character)) {
+          handlerStart = { prefix: entry[1], dash: false };
+        } else if (!fragment && !isSeq(pair.value)) {
+          handlerStart = { prefix: "", dash: true };
+        }
+      }
+      if (field === "strategy" && key.line === position.line &&
+          parents.some(item => isPair(item) && item.key?.value === "on_error")) {
+        const current = fragment.match(/^(?:-\s*)?strategy:\s*([\w-]*)$/)?.[1];
+        if (current !== undefined) {
+          values = { items: authoring.handler.strategy.choices, prefix: current, detail: "String" };
+        }
+      }
       if (ownerId === "core:choice" && field === "when" && following && !trailingText) {
         if (entry && isSeq(pair.value) &&
             indent === document.positionAt(pair.value.range[0]).character) {
@@ -920,7 +1020,7 @@ function completions(document, position, model) {
             (cursor <= end || !source.slice(end, cursor - fragment.length).trim())) {
           componentContext = { role, parent, prefix: entry[1] };
         }
-      } else if (!fragment && following && (parent || section === "components")) {
+      } else if (!fragment && following && (parent || ["components", "steps", "otherwise"].includes(section))) {
         const startsAtIndent = !isSeq(pair.value) || indent === document.positionAt(pair.value.range[0]).character;
         if (startsAtIndent && cursor >= end) {
           componentContext = { role, parent, prefix: "", addDash: true };
@@ -932,6 +1032,13 @@ function completions(document, position, model) {
           map.range && /^[\w]*$/.test(fragment) && indent === document.positionAt(map.range[0]).character &&
           cursor >= map.range[0] && (cursor <= map.range[2] || !source.slice(map.range[2], cursor - fragment.length).trim())) {
         schemaContext = { fields: authoring.branch, existing: map };
+      }
+      const parentField = isSeq(parents.at(-1)) && isPair(parents.at(-2)) && parents.at(-2).key?.value;
+      const fields = parentField === "on_error" ? authoring.handler : parentField === "flows" ? authoring.flow : undefined;
+      if (fields && map.range && /^[\w]*$/.test(fragment) &&
+          indent === document.positionAt(map.range[0]).character && cursor >= map.range[0] &&
+          (cursor <= map.range[2] || !source.slice(map.range[2], cursor - fragment.length).trim())) {
+        schemaContext = { fields, existing: map };
       }
       if (!isComponentPosition(parents)) {
         return;
@@ -968,6 +1075,18 @@ function completions(document, position, model) {
   }
   if (resourcePrefix !== undefined) {
     return dataWeaveItems(document, yaml, position, resourcePrefix);
+  }
+  if (routeContext) {
+    return compactComponentItems(model, routeContext, position, line);
+  }
+  if (handlerStart) {
+    const item = completionItem("strategy", vscode.CompletionItemKind.Property, position, handlerStart.prefix,
+      authoring.handler.strategy.type, authoring.handler.strategy.description);
+    const prefix = handlerStart.dash ? "- " : line.endsWith("-") ? " " : "";
+    item.insertText = new vscode.SnippetString().appendText(`${prefix}strategy: `)
+      .appendChoice(authoring.handler.strategy.choices).appendText("\n  error_type: ")
+      .appendPlaceholder("ANY").appendText("\n  steps:\n    - ").appendTabstop(0);
+    return [item];
   }
   if (branchStart) {
     const item = completionItem("expression", vscode.CompletionItemKind.Property, position, branchStart.prefix,
@@ -1043,7 +1162,7 @@ function completions(document, position, model) {
   if (metadataContext) {
     const { rule, map, qualified } = metadataContext;
     const fields = [["description", "description: "], ["documentation", "documentation:\n  name: "]];
-    if (rule.children?.length && !authoring.components[qualified]?.properties) {
+    if ((rule.children?.length || rule.processorScope) && !authoring.components[qualified]?.properties) {
       fields.unshift(["children", "children:\n  "]);
     }
     if (rule.allows_text) {

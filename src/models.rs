@@ -247,9 +247,39 @@ fn builtins() -> Registry {
             ..Default::default()
         });
     }
+    let mut batch_job = rule(Role::Processor, &["jobName"], &[
+        "blockSize", "maxFailedRecords", "maxConcurrency", "jobInstanceId",
+        "schedulingStrategy", "target", "targetValue",
+    ], &["batch:history", "batch:process-records", "batch:on-complete"]);
+    batch_job.required_children = vec!["batch:process-records".into()];
+    batch_job.parameters.insert("schedulingStrategy".into(), super::Parameter {
+        choices: ["ORDERED_SEQUENTIAL", "ROUND_ROBIN"].map(str::to_owned).to_vec(),
+        default: Some("ORDERED_SEQUENTIAL".into()),
+        ..Default::default()
+    });
+    let mut batch_records = rule(Role::Child, &[], &[], &["batch:step"]);
+    batch_records.required_children = vec!["batch:step".into()];
+    let mut batch_step = rule(Role::Child, &["name"], &["acceptPolicy", "acceptExpression"], &["batch:aggregator"]);
+    batch_step.parameters.insert("acceptPolicy".into(), super::Parameter {
+        choices: ["ALL", "ONLY_FAILURES", "NO_FAILURES"].map(str::to_owned).to_vec(),
+        default: Some("NO_FAILURES".into()),
+        ..Default::default()
+    });
     Registry {
         modules: Map::from([
             ("core".into(), module(CORE, "mule.xsd", core)),
+            (
+                "batch".into(),
+                module("http://www.mulesoft.org/schema/mule/batch", "mule-batch.xsd", Map::from([
+                    ("job".into(), batch_job),
+                    ("process-records".into(), batch_records),
+                    ("step".into(), batch_step),
+                    ("on-complete".into(), rule(Role::Child, &[], &["expression"], &[])),
+                    ("aggregator".into(), rule(Role::Child, &[], &["size", "streaming", "preserveMimeTypes"], &[])),
+                    ("history".into(), rule(Role::Child, &[], &[], &["batch:expiration"])),
+                    ("expiration".into(), rule(Role::Child, &["maxAge", "ageUnit"], &[], &[])),
+                ])),
+            ),
             (
                 "api-gateway".into(),
                 module(
@@ -399,10 +429,17 @@ pub(super) fn registry_for_dependencies(
     project: Option<&Path>,
     dependencies: &[super::DeclaredDependency],
 ) -> Result<Registry> {
-    let mut registry = match registry(project) {
+    let registry = match registry(project) {
         Err(_) if project.is_some() => registry(None)?,
         result => result?,
     };
+    overlay_dependencies(registry, dependencies)
+}
+
+pub(super) fn overlay_dependencies(
+    mut registry: Registry,
+    dependencies: &[super::DeclaredDependency],
+) -> Result<Registry> {
     if dependencies.is_empty() {
         return Ok(registry);
     }
@@ -495,7 +532,7 @@ pub(super) fn forget(nickname: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn cached_connector(name: &str) -> Result<Option<super::DeclaredDependency>> {
+fn cached_connector(name: &str, override_version: Option<&str>) -> Result<Option<super::DeclaredDependency>> {
     let db = database(&home()?)?;
     let slug = nickname_slug(name);
     let saved: Option<String> = db.query_row(
@@ -504,8 +541,12 @@ pub(super) fn cached_connector(name: &str) -> Result<Option<super::DeclaredDepen
         |row| row.get(0),
     ).optional()?;
     if let Some(coordinate) = saved {
-        return super::DeclaredDependency::try_from(super::DependencyInput::Coordinate(coordinate))
-            .map(Some).map_err(anyhow::Error::msg);
+        let mut dependency = super::DeclaredDependency::try_from(super::DependencyInput::Coordinate(coordinate))
+            .map_err(anyhow::Error::msg)?;
+        if let Some(version) = override_version {
+            dependency.version = version.into();
+        }
+        return Ok(Some(dependency));
     }
     if slug.is_empty() {
         return Ok(None);
@@ -527,7 +568,7 @@ pub(super) fn cached_connector(name: &str) -> Result<Option<super::DeclaredDepen
     for entry in matches {
         let (group, artifact, version, prefix, selected) = entry?;
         let label = artifact.strip_prefix("mule-").unwrap_or(&artifact);
-        let label = label.strip_suffix("-connector").unwrap_or(label);
+        let label = label.strip_suffix("-connector").or_else(|| label.strip_suffix("-module")).unwrap_or(label);
         if [artifact.as_str(), label, prefix.as_str()].into_iter().all(|part| comparable(part) != wanted)
             && !(wanted == "database" && label == "db") {
             continue;
@@ -540,6 +581,10 @@ pub(super) fn cached_connector(name: &str) -> Result<Option<super::DeclaredDepen
         identity = Some((group.clone(), artifact.clone()));
         let coordinate = format!("{group}:{artifact}:{version}");
         artifact_matches.entry(coordinate).and_modify(|value| *value |= selected).or_insert(selected);
+    }
+    if let (Some(version), Some((group, artifact))) = (override_version, identity) {
+        return super::DeclaredDependency::try_from(super::DependencyInput::Coordinate(format!("{group}:{artifact}:{version}")))
+            .map(Some).map_err(anyhow::Error::msg);
     }
     let mut candidates = artifact_matches.iter().filter(|(_, selected)| **selected);
     let first = candidates.next().map(|(coordinate, _)| coordinate);
@@ -554,6 +599,27 @@ pub(super) fn cached_connector(name: &str) -> Result<Option<super::DeclaredDepen
         super::DeclaredDependency::try_from(super::DependencyInput::Coordinate(coordinate.clone()))
             .map_err(anyhow::Error::msg)
     }).transpose()
+}
+
+pub(super) fn resolve_reference(reference: &str) -> Result<Option<super::DeclaredDependency>> {
+    let Some((name, version)) = reference.split_once(':') else {
+        return cached_connector(reference, None);
+    };
+    if let Some(dependency) = cached_connector(name, Some(version))? {
+        return Ok(Some(dependency));
+    }
+    let (group, artifact) = match nickname_slug(name).as_str() {
+        "salesforce" => ("com.mulesoft.connectors", "mule-salesforce-connector"),
+        "salesforce-composite" => ("com.mulesoft.connectors", "mule-salesforce-composite-connector"),
+        "db" | "database" => ("org.mule.connectors", "mule-db-connector"),
+        "vm" => ("org.mule.connectors", "mule-vm-connector"),
+        "object-store" => ("org.mule.connectors", "mule-objectstore-connector"),
+        "http" => ("org.mule.connectors", "mule-http-connector"),
+        "apikit" => ("org.mule.modules", "mule-apikit-module"),
+        _ => return Ok(None),
+    };
+    super::DeclaredDependency::try_from(super::DependencyInput::Coordinate(format!("{group}:{artifact}:{version}")))
+        .map(Some).map_err(anyhow::Error::msg)
 }
 
 pub(super) fn missing_dependencies(app: &super::App) -> Result<Vec<usize>> {
@@ -573,7 +639,13 @@ pub(super) fn missing_dependencies(app: &super::App) -> Result<Vec<usize>> {
             params![dependency.group, dependency.artifact, dependency.version, dependency.classifier.as_deref().unwrap_or("")],
             |row| row.get::<_, bool>(0),
         )?;
-        if !found {
+        let api_model_missing = dependency.artifact == "mule-apikit-module" && dependency.group == "org.mule.modules"
+            && !db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM models WHERE format=?1 AND group_id=?2 AND artifact=?3 AND version=?4)",
+                params![MODEL_FORMAT, dependency.group, dependency.artifact, dependency.version],
+                |row| row.get::<_, bool>(0),
+            )?;
+        if !found || api_model_missing {
             missing.push(index);
         }
     }
@@ -618,12 +690,22 @@ fn maven(directory: &Path, arguments: &[&str]) -> Result<()> {
 pub(super) fn resolve_dependencies(project: &Path, directory: &Path) -> Result<()> {
     let output = format!("-DoutputDirectory={}", directory.display());
     let goal = format!("{MAVEN_PLUGIN}:copy-dependencies");
-    let args = [
+    let mut args = vec![
         goal.as_str(),
         output.as_str(),
         "-Dmdep.useRepositoryLayout=true",
         "-DincludeTypes=jar",
     ];
+    let source = fs::read_to_string(project.join("pom.xml"))?;
+    let temporary = super::project::api_resolution_pom(&source)?.map(|pom| -> Result<_> {
+        let temporary = tempfile::Builder::new().prefix(".mewl-resolve-").suffix(".xml").tempfile_in(project)?;
+        fs::write(temporary.path(), pom)?;
+        Ok(temporary)
+    }).transpose()?;
+    if let Some(temporary) = &temporary {
+        let name = temporary.path().file_name().and_then(|name| name.to_str()).context("Temporary POM path must be UTF-8")?;
+        args.extend(["-f", name]);
+    }
     maven(project, &args)
 }
 
@@ -687,6 +769,19 @@ fn connector(root: &Path, path: &Path) -> Result<Option<Connector>> {
     });
     let entry = if let Some(entry) = embedded {
         entry
+    } else if loader["id"] == "crafted"
+        && key.group == "org.mule.modules" && key.artifact == "mule-apikit-module"
+    {
+        let namespace = "http://www.mulesoft.org/schema/mule/mule-apikit";
+        let schema = entries.get("META-INF/mule-apikit.xsd").context("APIKit connector XSD missing")?;
+        Loader::Embedded {
+            model: serde_json::to_vec(&serde_json::json!({
+                "xmlDsl": { "prefix": "apikit", "namespace": namespace,
+                    "schemaLocation": format!("{namespace}/current/mule-apikit.xsd") },
+                "configurations": [{ "name": "config", "operations": [{ "name": "router" }, { "name": "console" }] }]
+            }))?,
+            schema: schema.clone(),
+        }
     } else if loader["id"] == "java" {
         let class = loader["attributes"]["type"]
             .as_str()

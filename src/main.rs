@@ -15,6 +15,7 @@ mod import;
 mod lint;
 mod models;
 mod portable;
+mod properties;
 mod project;
 mod uninstall;
 
@@ -43,6 +44,12 @@ enum Command {
         /// Include starter configuration files in new projects.
         #[arg(long)]
         with_config: bool,
+        /// Append connector nicknames or pinned coordinates.
+        #[arg(long, value_delimiter = ',')]
+        with_deps: Vec<String>,
+        /// Include an APIKit router and API specification.
+        #[arg(long, value_enum, ignore_case = true)]
+        with_api: Option<project::ApiKind>,
         #[arg(long, default_value = ".")]
         output: PathBuf,
     },
@@ -68,6 +75,10 @@ enum Command {
         #[arg(long)]
         stdin: bool,
     },
+    /// Add comma-separated connector references to an existing Mewl file.
+    AddDeps { dependencies: String, input: Option<PathBuf> },
+    /// Add missing property references to common.yaml.
+    SyncProperties { input: Option<PathBuf> },
     /// Save or update a connector nickname for an exact Maven coordinate.
     Remember { nickname: String, coordinate: String },
     /// List saved connector nicknames and their Maven coordinates.
@@ -400,9 +411,14 @@ impl TryFrom<DependencyInput> for DependencyReference {
 
     fn try_from(input: DependencyInput) -> std::result::Result<Self, Self::Error> {
         if let DependencyInput::Coordinate(name) = &input {
-            if !name.contains(':') {
+            if name.matches(':').count() < 2 {
                 if name.trim().is_empty() {
                     return Err("Expected a connector name or Maven coordinate".into());
+                }
+                if let Some((nickname, version)) = name.split_once(':') {
+                    if nickname.trim().is_empty() || !pinned_version(version) {
+                        return Err(format!("Expected nickname:version, got {name:?}"));
+                    }
                 }
                 return Ok(Self::Nickname(name.clone()));
             }
@@ -723,8 +739,10 @@ impl Node {
     fn file_resource(&self) -> Option<(&str, &str)> {
         let key = if self.component.starts_with("ee:") {
             "resource"
-        } else if self.component == "core:configuration-properties" {
+        } else if matches!(self.component.as_str(), "core:configuration-properties" | "configuration-properties") {
             "file"
+        } else if self.component == "apikit:config" {
+            if self.attrs.contains_key("api") { "api" } else { "raml" }
         } else {
             return None;
         };
@@ -734,6 +752,17 @@ impl Node {
 }
 
 impl App {
+    fn resolve_dependencies(&mut self) -> Result<()> {
+        for dependency in &mut self.dependencies {
+            if let DependencyReference::Nickname(name) = dependency {
+                if let Some(resolved) = models::resolve_reference(name)? {
+                    *dependency = DependencyReference::Pinned(resolved);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn pinned_dependencies(&self) -> Vec<DeclaredDependency> {
         self.dependencies.iter().filter_map(DependencyReference::pinned).cloned().collect()
     }
@@ -967,6 +996,17 @@ fn render_pom(
         }
         dependencies.push_str("    </dependency>\n");
     }
+    let api_repository = if declarations.iter().any(|dependency| {
+        dependency.group == "org.mule.modules" && dependency.artifact == "mule-apikit-module"
+    }) {
+        format!(r#"    <repository>
+      <id>mule-public</id>
+      <url>{}</url>
+    </repository>
+"#, project::APIKIT_REPOSITORY)
+    } else {
+        String::new()
+    };
     Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0"
@@ -1019,7 +1059,7 @@ fn render_pom(
       <url>https://repository.mulesoft.org/nexus/content/repositories/releases/</url>
       <layout>default</layout>
     </repository>
-  </repositories>
+{api_repository}  </repositories>
 
   <pluginRepositories>
     <pluginRepository>
@@ -1231,14 +1271,31 @@ fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> 
         );
     }
     let mut app: App = serde_yaml::from_value(yaml).context("Invalid Mule application YAML")?;
+    app.resolve_dependencies()?;
     app.require_pinned_dependencies()?;
+    properties::attach(input, &mut app)?;
     match project {
         Some(project) if project::has_mule_xml(&project)? => {
-            let registry = project::import_registry(&project)?;
-            let references = project::references(&project, &app, &registry)?;
+            let base_registry = project::import_registry(&project)?;
+            let registry = models::overlay_dependencies(base_registry.clone(), &app.pinned_dependencies())?;
+            let references = project::references(&project, input_base(input), &app, &registry)?;
             lint::check(&mut app, &registry, Some(&references))?;
             let files = render_application(&app, &registry, Map::new())?;
+            let pom = project.join("pom.xml");
+            let original_pom = fs::read_to_string(&pom)?;
+            let updated_pom = project::merge_pom_dependencies(&original_pom, &app.pinned_dependencies(), &base_registry)?;
+            let mut resources = Map::new();
+            for name in app.resource_names() {
+                let output = format!("src/main/resources/{name}");
+                if !project.join(&output).is_file() {
+                    resources.insert(output, local_resource(input_base(input), name)?);
+                }
+            }
+            project::write_into(&project, resources)?;
             let updated = project::update_xml(&project, files)?;
+            if original_pom != updated_pom {
+                project::replace_file(&pom, updated_pom.as_bytes())?;
+            }
             println!("Updated {updated} Mule XML files in {}", project.display());
             return Ok(());
         }
@@ -1254,7 +1311,7 @@ fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> 
             let (registry, receipt) = project::resolve_pom(pom, &assets)?;
             (registry, Some(receipt))
         }
-        _ => (models::registry(source)?, None),
+        _ => (models::registry_for_dependencies(source, &app.pinned_dependencies())?, None),
     };
     let mut files = lint::checked_compile(&mut app, &registry, input_base(input))?;
     let pom = match pom {
@@ -1272,11 +1329,12 @@ fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> 
 }
 
 fn install(input: &Path, stdin: bool) -> Result<()> {
-    let app: App = if stdin {
+    let mut app: App = if stdin {
         serde_yaml::from_reader(std::io::stdin().lock()).context("Invalid Mule application YAML")?
     } else {
         load(input)?
     };
+    app.resolve_dependencies()?;
     app.require_pinned_dependencies()?;
     let assets = app.assets(input_base(input))?;
     let has_exported_pom = assets.contains_key("pom.xml");
@@ -1305,12 +1363,13 @@ fn install(input: &Path, stdin: bool) -> Result<()> {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Init { name, projects, with_config, output } => {
+        Command::Init { name, projects, with_config, with_deps, with_api, output } => {
+            let dependencies = project::dependency_arguments(with_deps.iter().map(String::as_str))?;
             if projects.is_empty() {
                 fs::create_dir_all(&output)?;
-                project::init(&output, name.as_deref(), with_config)
+                project::init(&output, name.as_deref(), with_config, &dependencies, with_api)
             } else {
-                batch::init(&projects, &output, with_config)
+                batch::init(&projects, &output, with_config, &dependencies, with_api)
             }
         }
 
@@ -1318,11 +1377,13 @@ fn main() -> Result<()> {
         Command::Plan { input, output } => {
             let input = document_input(input, false)?;
             let mut app: App = load(&input)?;
+            app.resolve_dependencies()?;
+            app.require_pinned_dependencies()?;
             let assets = app.assets(input_base(&input))?;
             let pom = if let Some(pom) = declared_pom(&app, &assets)? {
                 pom
             } else {
-                let registry = models::registry(None)?;
+                let registry = models::registry_for_dependencies(None, &app.pinned_dependencies())?;
                 let files = lint::checked_compile(&mut app, &registry, input_base(&input))?;
                 starter_pom(&app, &registry, &files)?.into_bytes()
             };
@@ -1333,6 +1394,14 @@ fn main() -> Result<()> {
         Command::Prepare { input } => prepare_input(input),
         Command::Fetch { connector, version } => models::fetch(&connector, &version),
         Command::Install { input, stdin } => install(&document_input(input, stdin)?, stdin),
+        Command::AddDeps { dependencies, input } => {
+            let input = document_input(input, false)?;
+            project::add_dependencies(&input, &project::dependency_arguments(dependencies.split(','))?)
+        }
+        Command::SyncProperties { input } => {
+            let input = document_input(input, false)?;
+            properties::sync(&input, &load(&input)?).map(|_| ())
+        }
         Command::Remember { nickname, coordinate } => models::remember(&nickname, &coordinate),
         Command::Nicknames { json } => models::nicknames(json),
         Command::Forget { nickname } => models::forget(&nickname),
@@ -1348,7 +1417,13 @@ fn main() -> Result<()> {
                 None
             };
             let registry = if let Some(editor) = editor {
-                let dependencies: Vec<_> = editor.dependencies.iter().filter_map(DependencyReference::pinned).cloned().collect();
+                let mut dependencies = Vec::new();
+                for reference in editor.dependencies {
+                    match reference {
+                        DependencyReference::Pinned(dependency) => dependencies.push(dependency),
+                        DependencyReference::Nickname(name) => dependencies.extend(models::resolve_reference(&name)?),
+                    }
+                }
                 models::registry_for_dependencies(project.as_deref(), &dependencies)?
             } else {
                 models::registry(project.as_deref())?

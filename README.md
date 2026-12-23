@@ -19,20 +19,24 @@ A prebuilt binary runs without Rust. Put `mewl` on PATH so VS Code can find it.
 
 ## Commands
 
-Run these commands from your Mule project directory. For `plan`, `prepare`, `install`, `validate`, and `generate`, omit the filename to use the first `.mewl` file in alphabetical order. If there is no `.mewl` file, Mewl checks `.yaml` and `.yml`. Pass a path to select a different file.
+Run these commands from your Mule project directory. For `plan`, `prepare`, `install`, `validate`, `generate`, `add-deps`, and `sync-properties`, omit the filename to use the first `.mewl` file in alphabetical order. If there is no `.mewl` file, Mewl checks `.yaml` and `.yml`. Pass a path to select a different file.
 
 | Step | Command | Result |
 | --- | --- | --- |
 | Start or import | `mewl .` | Creates starter YAML and its DataWeave file, or exports an existing Mule project. |
 | Start a named project | `mewl . --name order-api` | Creates `order-api.mewl` with an `order-api.xml` flow file. |
 | Include starter configuration | `mewl . --name order-api --with-config` | Stores HTTP host, port, and path in `resources/config/common.yaml` and uses property references in the starter. |
+| Add connectors while initializing | `mewl . --with-deps salesforce,database,vm` | Adds nicknames or pinned coordinates to the document. |
+| Add connectors later | `mewl add-deps salesforce:11.1.0,vm order-api.mewl` | Updates the document's dependency entries. |
+| Start with APIKit | `mewl . --name order-api --with-api RAML` | Adds APIKit and writes `resources/api/order-api.raml`. Use `OAS` for OpenAPI YAML. |
+| Fill missing properties | `mewl sync-properties` | Adds nested blank keys for property references to `common.yaml`. |
 | Write a Maven POM | `mewl plan` | Creates the POM from the YAML. |
 | Install dependencies | `mewl install` | Resolves Maven dependencies, caches connector models, and prints the database path. |
 | Prepare an existing project | `mewl prepare` | Uses the YAML when available, or prepares the current POM. |
 | Validate YAML | `mewl validate` | Checks the YAML against installed models. Add `--json` for machine-readable diagnostics. |
 | Generate Mule files | `mewl generate` | Creates the Mule project or updates the selected XML in an existing project. |
 
-In a new directory, run `mewl .`, `mewl install`, and `mewl generate`. The starter uses the directory name unless you pass `--name` and serves `GET /health` on port 8081. Set `MEWL_HOME` to choose the connector cache directory.
+In a new directory, run `mewl .`, `mewl install`, and `mewl generate`. The starter uses the directory name unless you pass `--name` and serves `GET /health` on port 8081. APIKit starters serve `GET /api/health` and put the implementation in `implementation/get-health.xml`. Set `MEWL_HOME` to choose the connector cache directory.
 
 ## Start several projects
 
@@ -45,7 +49,7 @@ mewl . --output projects \
   --project "db-sapi=backend/db-sapi with database,vm,object-store"
 ```
 
-Mewl uses remembered nicknames and the installed model cache to write exact versions. With a fresh cache, use pinned coordinates to create the same projects.
+Mewl uses remembered nicknames and the installed model cache to select exact versions. Use `nickname:version` to override a connector version, or specify a full coordinate. `--with-deps` adds connectors to every project in a batch and `--with-api` gives each project its own named API spec.
 
 ```sh
 mewl . --output projects \
@@ -74,7 +78,7 @@ Hover over a pinned dependency in VS Code and choose **Remember By** to save it 
 
 ## YAML layout
 
-Declare pinned Mule connectors as `group:artifact:version`. Each line can use a different group ID. This shorthand uses the `mule-plugin` classifier. The mapping form supports other classifiers, types, and scopes.
+Declare connectors as a nickname, `nickname:version`, or `group:artifact:version`. Each line can use a different group ID. This shorthand uses the `mule-plugin` classifier. The mapping form supports other classifiers, types, and scopes.
 
 ```yaml
 dependencies:
@@ -126,7 +130,7 @@ Transform accepts DataWeave paths relative to `resources/`. A script can also us
       - - logger: { message: Second route }
 ```
 
-Use `steps` inside `foreach`, `try`, `async`, and `until-successful`. `first-successful` and `round-robin` also accept `routes`.
+Use `steps` inside `foreach`, `try`, `async`, and `until-successful`. `first-successful` and `round-robin` also accept `routes`. Use `on_error` within a flow or Try. Each handler has a `strategy` of `continue` or `propagate`, an `error_type`, and `steps`. A Scheduler source accepts `fixed-frequency` or `cron`. Batch jobs use `batch:process-records` with one or more `batch:step` children.
 
 Add API Autodiscovery under `configs.components` when deploying a managed API. Supply your API Manager instance ID and the flow it manages.
 
@@ -136,7 +140,7 @@ Add API Autodiscovery under `configs.components` when deploying a managed API. S
 
 A flow can omit `source`. Use `kind: subflow` for a Mule subflow. Add an optional `description` to a flow, component, or error handler to emit `doc:description`.
 
-Put resource files under `resources/` and reference them directly from components. For example, `resource: dw/health-check.dwl` copies `resources/dw/health-check.dwl` to `src/main/resources/dw/health-check.dwl` on generation. To load a property file, declare `core:configuration-properties` under `configs.components` and set its `file` parameter.
+Put resource files under `resources/` and reference them directly from components. For example, `resource: dw/health-check.dwl` copies `resources/dw/health-check.dwl` to `src/main/resources/dw/health-check.dwl` on generation. Mewl adds missing references such as `${test.path}` as nested blank keys in `config/common.yaml` on generation or when you save a Mewl file in VS Code. Existing values are preserved. To use another property file, declare `configuration-properties` under `configs.components` and set `file`.
 
 ## Import an existing project
 
@@ -148,7 +152,7 @@ After editing the export, run `mewl generate` in the same project. Each listed X
 
 Install the VSIX and open a Mewl YAML file. Files ending in `.mewl` open in **Mewl** language mode and use the Mewl formatter. Rename older files, such as `application.yaml`, to `application.mewl` to enable editor support. The file contents still use YAML syntax.
 
-With Mewl CLI 0.7 or later installed, click the refresh icon in the Mewl editor toolbar to install dependencies and check the YAML. Unresolved dependencies offer an **Install Mewl dependencies** Quick Fix. Use **Ctrl+Space** for completions or hover and choose **View model docs** to inspect the cached model. See the [extension setup guide](vscode/README.md).
+With Mewl CLI 0.7 or later installed, click the refresh icon in the Mewl editor toolbar to install dependencies and check the YAML. Unresolved dependencies offer an **Install Mewl dependencies** Quick Fix. Use **Ctrl+Space** for completions. Click the book icon to view the application’s model beside the editor. Hover and choose **View model docs** for a component, or Ctrl/Cmd-click a resource path to open the file. See the [extension setup guide](vscode/README.md).
 
 ## Uninstall
 

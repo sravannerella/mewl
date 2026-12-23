@@ -111,6 +111,7 @@ impl<'a, 'input> Schema<'a, 'input> {
         let mut group = element.attribute("substitutionGroup");
         for _ in 0..16 {
             match group.map(local) {
+                Some("abstract-extension") if self.prefix == "apikit" && name == "config" => return Role::Config,
                 Some("abstract-message-source") => return Role::Source,
                 Some("abstract-operator" | "abstract-message-processor" | "abstract-router") => {
                     return Role::Processor

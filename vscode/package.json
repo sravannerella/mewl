@@ -3,7 +3,7 @@
   "displayName": "Mewl",
   "publisher": "sravan-nerella",
   "description": "Mewl language support, connector-aware editing, and YAML formatting.",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -30,6 +30,11 @@
       {
         "command": "mewl.refresh",
         "title": "Mewl: Refresh Diagnostics"
+      },
+      {
+        "command": "mewl.showModel",
+        "title": "Mewl: Show Connector Model",
+        "icon": "$(book)"
       },
       {
         "command": "mewl.install",
@@ -81,7 +86,12 @@
         {
           "command": "mewl.install",
           "when": "resourceLangId == mewl",
-          "group": "navigation"
+          "group": "navigation@1"
+        },
+        {
+          "command": "mewl.showModel",
+          "when": "resourceLangId == mewl",
+          "group": "navigation@2"
         }
       ]
     }

@@ -15,4 +15,10 @@ files:
         source:
           http:listener: { config-ref: health-http, path: /health }
         steps:
+          - flow-ref: { name: health-implementation }
+  - fileName: implementation/get-health.xml
+    flows:
+      - name: health-implementation
+        kind: subflow
+        steps:
           - transform: { payload: dw/health-check.dwl }

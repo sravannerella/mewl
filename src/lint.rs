@@ -696,6 +696,7 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
                 return Ok((vec![diagnostic], 0));
             }
         };
+        app.resolve_dependencies()?;
         let mut diagnostics = Vec::new();
         for (index, dependency) in app.dependencies.iter().enumerate() {
             if let super::DependencyReference::Nickname(name) = dependency {
@@ -723,7 +724,7 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
         };
         let references = match project {
             Some(directory) if project::has_mule_xml(directory)? => {
-                Some(project::references(directory, &app, &registry)?)
+                Some(project::references(directory, super::input_base(input), &app, &registry)?)
             }
             _ => None,
         };

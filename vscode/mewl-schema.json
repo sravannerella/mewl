@@ -4,7 +4,7 @@
     "name": { "type": "String", "description": "Maven artifact ID and project name." },
     "group": { "type": "String", "description": "Maven group ID." },
     "version": { "type": "String", "description": "Maven project version." },
-    "dependencies": { "type": "Array", "description": "Pinned Maven coordinates for the connectors available to this application." },
+    "dependencies": { "type": "Array", "description": "Connector nicknames, nickname:version overrides, or pinned Maven coordinates." },
     "configs": { "type": "Object", "description": "Named global connector and runtime configurations shared by flows." },
     "files": { "type": "Array", "description": "Groups flows and configurations into generated Mule XML files." },
     "flows": { "type": "Array", "description": "Flows written to the default application.xml." },
@@ -18,12 +18,25 @@
     "components": { "type": "Array", "description": "The global configuration components to write in this file." }
   },
   "flow": {
+    "name": { "type": "String", "description": "Unique name used by flow-ref and APIKit." },
+    "source": { "type": "Object", "description": "Message source that starts the flow." },
+    "steps": { "type": "Array", "description": "Processors executed in order." },
+    "on_error": { "type": "Array", "description": "Ordered error handlers for this flow." },
     "kind": { "type": "String", "description": "A flow can have a source and error handling. A subflow contains reusable steps.", "choices": ["flow", "subflow"] }
+  },
+  "handler": {
+    "strategy": { "type": "String", "description": "Continue processing or propagate the error.", "choices": ["continue", "propagate"] },
+    "error_type": { "type": "String", "description": "Mule error type to match. Use ANY to match all errors." },
+    "steps": { "type": "Array", "description": "Processors to run when the handler matches." }
   },
   "branch": {
     "expression": { "type": "String", "description": "DataWeave expression that selects this Choice branch." },
     "steps": { "type": "Array", "description": "Processors to run when the expression matches." }
   },
+  "processorScopes": [
+    "core:when", "core:otherwise", "core:route", "core:on-error-continue", "core:on-error-propagate",
+    "batch:step", "batch:on-complete", "batch:aggregator"
+  ],
   "components": {
     "ee:transform": {
       "alias": "transform",
@@ -59,9 +72,26 @@
         "routes": { "type": "Array", "format": "routes", "description": "Routes selected in rotation." }
       }
     },
+    "batch:aggregator": {
+      "properties": {
+        "steps": { "type": "Array", "format": "steps", "description": "Processors to run for each group of batch records." }
+      }
+    },
+    "batch:on-complete": {
+      "properties": {
+        "steps": { "type": "Array", "format": "steps", "description": "Processors to run after the batch job completes." }
+      }
+    },
+    "core:scheduler": {
+      "properties": {
+        "fixed-frequency": { "type": "Object", "component": "core:fixed-frequency", "format": "scheduler", "description": "Run at a fixed interval with an optional start delay." },
+        "cron": { "type": "Object", "component": "core:cron", "format": "scheduler", "description": "Run using a cron expression and optional time zone." }
+      }
+    },
     "core:try": {
       "properties": {
-        "steps": { "type": "Array", "format": "steps", "description": "Processors to run in the Try scope." }
+        "steps": { "type": "Array", "format": "steps", "description": "Processors to run in the Try scope." },
+        "on_error": { "type": "Array", "description": "Ordered error handlers local to this Try scope." }
       }
     },
     "core:foreach": {

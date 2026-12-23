@@ -200,7 +200,7 @@ fn regular_files(directory: &Path, paths: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn references(project: &Path, app: &App, registry: &Registry) -> Result<References> {
+pub(super) fn references(project: &Path, base: &Path, app: &App, registry: &Registry) -> Result<References> {
     let mut references = References::default();
     let mut covered: BTreeSet<_> = app.flow_files().map(|(path, _)| path.to_ascii_lowercase()).collect();
     covered.extend(app.configs.components().iter().map(|config| app.configs.file_name(config).to_ascii_lowercase()));
@@ -238,6 +238,11 @@ pub(super) fn references(project: &Path, app: &App, registry: &Registry) -> Resu
     regular_files(&resources, &mut paths)?;
     for path in paths {
         references.resources.insert(relative(&resources, &path)?);
+    }
+    for name in app.resource_names() {
+        if super::local_resource(base, name).is_ok() {
+            references.resources.insert(name.into());
+        }
     }
     Ok(references)
 }
@@ -567,21 +572,193 @@ pub(super) fn add_starter_config(app: &mut App, files: &mut Map<Vec<u8>>) -> Res
     Ok(())
 }
 
-pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool) -> Result<()> {
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(super) enum ApiKind {
+    Raml,
+    Oas,
+}
+
+pub(super) fn dependency_arguments<'a>(
+    values: impl IntoIterator<Item = &'a str>,
+) -> Result<Vec<super::DependencyReference>> {
+    values.into_iter().map(|value| {
+        super::DependencyReference::try_from(super::DependencyInput::Coordinate(value.trim().into()))
+            .map_err(anyhow::Error::msg)
+    }).collect()
+}
+
+pub(super) fn merge_dependencies(app: &mut App, dependencies: &[super::DependencyReference]) -> Result<()> {
+    for dependency in dependencies {
+        use super::DependencyReference::{Nickname, Pinned};
+        let identity = |reference: &super::DependencyReference| -> Result<_> {
+            match reference {
+                Pinned(value) => Ok(Some((value.group.clone(), value.artifact.clone(), value.classifier.clone(), value.packaging.clone()))),
+                Nickname(name) => Ok(super::models::resolve_reference(name)?
+                    .map(|value| (value.group, value.artifact, value.classifier, value.packaging))),
+            }
+        };
+        let new_identity = identity(dependency)?;
+        let mut existing = None;
+        for (index, reference) in app.dependencies.iter().enumerate() {
+            if matches!((reference, dependency), (Nickname(old), Nickname(new)) if old == new)
+                || (new_identity.is_some() && identity(reference)? == new_identity)
+            {
+                existing = Some(index);
+                break;
+            }
+        }
+        if let Some(index) = existing {
+            app.dependencies[index] = dependency.clone();
+        } else {
+            app.dependencies.push(dependency.clone());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn add_dependencies(input: &Path, dependencies: &[super::DependencyReference]) -> Result<()> {
+    let mut app: App = load(input)?;
+    let previous = serde_yaml::to_value(&app.dependencies)?;
+    merge_dependencies(&mut app, dependencies)?;
+    if serde_yaml::to_value(&app.dependencies)? == previous {
+        return Ok(());
+    }
+    // Keep the existing application text outside the dependency block.
+    let source = fs::read_to_string(input)?;
+    let replacement = serde_yaml::to_string(&Map::from([("dependencies".to_owned(), &app.dependencies)]))?;
+    let mut document: serde_yaml::Value = serde_yaml::from_str(&source)?;
+    let output = super::properties::replace_root_field(&source, "dependencies", &replacement);
+    let output = if serde_yaml::from_str::<App>(&output).is_ok_and(|updated| {
+        serde_yaml::to_value(&updated.dependencies).ok() == serde_yaml::to_value(&app.dependencies).ok()
+    }) {
+        output
+    } else {
+        document["dependencies"] = serde_yaml::to_value(&app.dependencies)?;
+        serde_yaml::to_string(&document)?
+    };
+    if source != output {
+        replace_file(input, output.as_bytes())?;
+    }
+    println!("Updated dependencies in {}", input.display());
+    Ok(())
+}
+
+pub(super) fn replace_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    ensure!(metadata.is_file(), "Expected a regular file at {}", path.display());
+    let temporary = staged_file(super::input_base(path), bytes, Some(metadata.permissions()))?;
+    temporary.persist(path)?;
+    Ok(())
+}
+
+pub(super) fn add_starter_api(app: &mut App, files: &mut Map<Vec<u8>>, api: ApiKind) -> Result<()> {
+    let api_dependency = "org.mule.modules:mule-apikit-module:1.13.8";
+    let mut resolved: App = serde_yaml::from_value(serde_yaml::to_value(&*app)?)?;
+    resolved.resolve_dependencies()?;
+    if !resolved.pinned_dependencies().iter().any(|entry| entry.group == "org.mule.modules" && entry.artifact == "mule-apikit-module") {
+        merge_dependencies(app, &dependency_arguments([api_dependency])?)?;
+    }
+    let name = &app.name;
+    let (extension, spec) = match api {
+        ApiKind::Raml => ("raml", format!("#%RAML 1.0
+title: {name}
+version: v1
+/health:
+  get:
+    responses:
+      200:
+        body:
+          application/json:
+")),
+        ApiKind::Oas => ("yaml", format!("openapi: 3.0.3
+info:
+  title: {name}
+  version: 1.0.0
+paths:
+  /health:
+    get:
+      responses:
+        '200':
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                type: object
+")),
+    };
+    let spec_path = format!("api/{name}.{extension}");
+    let config = format!("{name}-api");
+    let target = format!("{name}-get-health");
+    let super::Configs::Grouped(configs) = &mut app.configs else {
+        bail!("Expected grouped starter configuration");
+    };
+    configs.components.push(serde_yaml::from_str(&format!(
+        "apikit:config: {{ name: {config}, api: {spec_path}, outboundHeadersMapName: outboundHeaders, httpStatusVarName: httpStatus }}
+children:
+  - apikit:flow-mappings: {{}}
+    children:
+      - apikit:flow-mapping: {{ resource: /health, action: get, flow-ref: {target} }}
+"
+    ))?);
+    let main = &mut app.files[0].flows[0];
+    let source = main.source.as_mut().context("Expected starter HTTP listener")?;
+    if source.attrs.get("path").is_some_and(|path| path == "${http.path}") {
+        files.insert("resources/config/common.yaml".into(), br#"http:
+  host: localhost
+  port: "8081"
+  path: '/api/*'
+"#.to_vec());
+    } else {
+        source.attrs.insert("path".into(), "/api/*".into());
+    }
+    main.steps = vec![serde_yaml::from_str(&format!("apikit:router: {{ config-ref: {config} }}"))?];
+    app.files[1].flows.push(serde_yaml::from_str(&format!(
+        "name: {target}
+steps:
+  - flow-ref: {{ name: health-implementation }}
+"
+    ))?);
+    files.insert(format!("resources/{spec_path}"), spec.into_bytes());
+    Ok(())
+}
+
+pub(super) fn starter(name: &str) -> Result<(App, Map<Vec<u8>>)> {
+    let mut app: App = serde_yaml::from_str(include_str!("../sample/sample.mewl"))?;
+    app.name = name.into();
+    app.files[0].name = format!("{name}.xml");
+    app.files[0].flows[0].name = name.into();
+    let files = Map::from([(
+        "resources/dw/health-check.dwl".into(),
+        include_bytes!("../sample/resources/dw/health-check.dwl").to_vec(),
+    )]);
+    Ok((app, files))
+}
+
+pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool, dependencies: &[super::DependencyReference], api: Option<ApiKind>) -> Result<()> {
     let project = project.canonicalize()?;
     if let Some(existing) = super::first_document(&project)? {
+        let path = project.join(&existing);
         let extension = existing.extension().and_then(|ext| ext.to_str());
         if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("mewl")) {
+            ensure!(api.is_none(), "--with-api requires a new starter project");
+            if !dependencies.is_empty() {
+                add_dependencies(&path, dependencies)?;
+            }
             println!("Using existing {}", existing.display());
             return Ok(());
         }
         if super::load::<App>(&project.join(&existing)).is_ok() {
+            ensure!(api.is_none(), "--with-api requires a new starter project");
+            if !dependencies.is_empty() {
+                add_dependencies(&path, dependencies)?;
+            }
             println!("Using existing {}. Rename it to .mewl to enable the Mewl editor.", existing.display());
             return Ok(());
         }
     }
 
     if has_mule_xml(&project)? {
+        ensure!(api.is_none(), "--with-api requires a new starter project");
         ensure!(project.join("pom.xml").is_file(), "Add a pom.xml to export the existing Mule XML.");
         let registry = import_registry(&project)?;
         let mut paths = Vec::new();
@@ -592,9 +769,10 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
                 files.insert(relative(&project, &path)?, fs::read(&path)?);
             }
         }
-        let app = super::import::application(&files, &registry)
+        let mut app = super::import::application(&files, &registry)
             .context("Could not import this Mule project into shorthand")?;
         super::xml_name(&app.name).context("Invalid Maven artifactId for the .mewl filename")?;
+        merge_dependencies(&mut app, dependencies)?;
         let filename = format!("{}.mewl", app.name);
         write_into(&project, Map::from([(filename.clone(), serde_yaml::to_string(&app)?.into_bytes())]))?;
         println!("Created {filename}");
@@ -602,19 +780,16 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
     }
 
     ensure!(!project.join("pom.xml").exists(), "No Mule XML found in the existing Maven project.");
-    let mut app: App = serde_yaml::from_str(include_str!("../sample/sample.mewl"))?;
     let slug = project_name.map(starter_slug).transpose()?
         .or_else(|| project.file_name().and_then(|name| name.to_str()).and_then(|name| starter_slug(name).ok()))
-        .unwrap_or_else(|| app.name.clone());
-    app.name = slug.clone();
-    app.files[0].name = format!("{slug}.xml");
-    app.files[0].flows[0].name = slug;
-    let mut files = Map::from([(
-        "resources/dw/health-check.dwl".into(),
-        include_bytes!("../sample/resources/dw/health-check.dwl").to_vec(),
-    )]);
+        .unwrap_or_else(|| "sample".into());
+    let (mut app, mut files) = starter(&slug)?;
+    merge_dependencies(&mut app, dependencies)?;
     if with_config {
         add_starter_config(&mut app, &mut files)?;
+    }
+    if let Some(api) = api {
+        add_starter_api(&mut app, &mut files, api)?;
     }
     let filename = format!("{}.mewl", app.name);
     files.insert(filename.clone(), serde_yaml::to_string(&app)?.into_bytes());
@@ -650,6 +825,112 @@ pub(super) fn resolve_pom(pom: &[u8], assets: &Map<Vec<u8>>) -> Result<(Registry
     let registry = super::models::registry(Some(directory.path()))?;
     let receipt = fs::read(directory.path().join(RECEIPT))?;
     Ok((registry, receipt))
+}
+
+pub(super) fn merge_pom_dependencies(source: &str, declared: &[super::DeclaredDependency], original_model: &Registry) -> Result<String> {
+    let doc = roxmltree::Document::parse(source)?;
+    let root = doc.root_element();
+    let child = |element: roxmltree::Node<'_, '_>, name| {
+        element.children().find(|node| node.has_tag_name(name)).map(|node| node.range())
+    };
+    let deps = root.children().find(|node| node.has_tag_name("dependencies"));
+    let mut edits = Vec::new();
+    let mut additions = String::new();
+    for dependency in declared {
+        let matches = deps.into_iter().flat_map(|node| node.children()).filter(|node| node.has_tag_name("dependency")).find(|node| {
+            let value = |name| node.children().find(|item| item.has_tag_name(name)).and_then(|item| item.text()).map(str::trim);
+            value("groupId") == Some(&dependency.group)
+                && value("artifactId") == Some(&dependency.artifact)
+                && value("classifier") == dependency.classifier.as_deref()
+                && value("type").unwrap_or("jar") == dependency.packaging.as_deref().unwrap_or("jar")
+        });
+        let version = esc(&dependency.version)?;
+        if let Some(existing) = matches {
+            if let Some(range) = child(existing, "version") {
+                if source[range.clone()].contains("${") {
+                    let installed = original_model.modules.values().filter_map(|module| module.dependency.as_ref())
+                        .find(|entry| entry.group == dependency.group && entry.artifact == dependency.artifact);
+                    if installed.is_none_or(|entry| entry.version == dependency.version) {
+                        continue;
+                    }
+                }
+                let tag = format!("<version>{version}</version>");
+                if source[range.clone()] != tag {
+                    edits.push((range, tag));
+                }
+            }
+        } else {
+            use std::fmt::Write;
+            writeln!(additions, "    <dependency>")?;
+            for (name, value) in [
+                ("groupId", Some(dependency.group.as_str())),
+                ("artifactId", Some(dependency.artifact.as_str())),
+                ("version", Some(dependency.version.as_str())),
+                ("type", dependency.packaging.as_deref()),
+                ("classifier", dependency.classifier.as_deref()),
+                ("scope", dependency.scope.as_deref()),
+            ] {
+                if let Some(value) = value {
+                    writeln!(additions, "      <{name}>{}</{name}>", esc(value)?)?;
+                }
+            }
+            writeln!(additions, "    </dependency>")?;
+        }
+    }
+    if !additions.is_empty() {
+        let (element, insert) = if let Some(deps) = deps {
+            (deps, format!("\n{additions}  "))
+        } else {
+            (root, format!("\n  <dependencies>\n{additions}  </dependencies>\n"))
+        };
+        let range = element.range();
+        if let Some(index) = source[range.clone()].rfind("</") {
+            let index = range.start + index;
+            edits.push((index..index, insert));
+        } else if deps.is_some() {
+            let end = range.end;
+            edits.push((end - 2..end, format!(">{insert}</dependencies>")));
+        } else {
+            bail!("Expected an opening and closing Maven project element");
+        }
+    }
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut output = source.to_owned();
+    for (range, replacement) in edits {
+        output.replace_range(range, &replacement);
+    }
+    validate_pom(output.as_bytes())?;
+    Ok(output)
+}
+
+pub(super) const APIKIT_REPOSITORY: &str = "https://repository.mulesoft.org/nexus/content/repositories/public/";
+
+pub(super) fn api_resolution_pom(source: &str) -> Result<Option<String>> {
+    let document = roxmltree::Document::parse(source)?;
+    let root = document.root_element();
+    let has_apikit = root.children().filter(|node| node.has_tag_name("dependencies"))
+        .flat_map(|node| node.children())
+        .any(|node| node.has_tag_name("dependency") && node.children().any(|field| {
+            field.has_tag_name("artifactId") && field.text().is_some_and(|value| value.trim() == "mule-apikit-module")
+        }));
+    if !has_apikit || source.contains(APIKIT_REPOSITORY.trim_end_matches('/')) {
+        return Ok(None);
+    }
+    let repository = format!("\n    <repository><id>mewl-mule-public</id><url>{APIKIT_REPOSITORY}</url></repository>\n  ");
+    let mut output = source.to_owned();
+    if let Some(repositories) = root.children().find(|node| node.has_tag_name("repositories")) {
+        let range = repositories.range();
+        if let Some(end) = source[range.clone()].rfind("</") {
+            output.insert_str(range.start + end, &repository);
+        } else {
+            output.replace_range(range.end - 2..range.end, &format!(">{repository}</repositories>"));
+        }
+    } else {
+        let range = root.range();
+        let end = source[range.clone()].rfind("</").context("Missing closing Maven project tag")?;
+        output.insert_str(range.start + end, &format!("  <repositories>{repository}</repositories>\n"));
+    }
+    Ok(Some(output))
 }
 
 pub(super) fn validate_pom(pom: &[u8]) -> Result<()> {

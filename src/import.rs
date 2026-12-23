@@ -10,6 +10,39 @@ fn parse(bytes: &[u8]) -> Result<Document<'_>> {
     Ok(Document::parse(std::str::from_utf8(bytes)?)?)
 }
 
+fn pom_dependencies(root: Xml<'_, '_>, registry: &Registry) -> Vec<super::DependencyReference> {
+    root.children()
+        .find(|node| node.has_tag_name("dependencies"))
+        .into_iter()
+        .flat_map(|node| node.children())
+        .filter(|node| node.has_tag_name("dependency"))
+        .filter_map(|node| {
+            let value = |name| node.children().find(|child| child.has_tag_name(name))
+                .and_then(|child| child.text()).map(str::trim).filter(|text| !text.is_empty());
+            let group = value("groupId")?;
+            let artifact = value("artifactId")?;
+            let classifier = value("classifier");
+            let literal_version = value("version").filter(|version| !version.contains("${"));
+            let version = literal_version.or_else(|| {
+                if classifier != Some("mule-plugin") {
+                    return None;
+                }
+                registry.modules.values().filter_map(|module| module.dependency.as_ref())
+                    .find(|dependency| dependency.group == group && dependency.artifact == artifact)
+                    .map(|dependency| dependency.version.as_str())
+            })?;
+            Some(super::DependencyReference::Pinned(super::DeclaredDependency {
+                group: group.into(),
+                artifact: artifact.into(),
+                version: version.into(),
+                classifier: classifier.map(str::to_owned),
+                packaging: value("type").map(str::to_owned),
+                scope: value("scope").map(str::to_owned),
+            }))
+        })
+        .collect()
+}
+
 pub(super) fn application(
     files: &Map<Vec<u8>>,
     registry: &Registry,
@@ -32,21 +65,7 @@ pub(super) fn application(
         name: coordinate("artifactId")?,
         group: coordinate("groupId")?,
         version: coordinate("version")?,
-        dependencies: registry.modules.values()
-            .filter_map(|module| module.dependency.as_ref())
-            .map(|dependency| (&dependency.group, &dependency.artifact, &dependency.version))
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .map(|(group, artifact, version)| super::DeclaredDependency {
-                group: group.clone(),
-                artifact: artifact.clone(),
-                version: version.clone(),
-                classifier: Some("mule-plugin".into()),
-                packaging: None,
-                scope: None,
-            })
-            .map(super::DependencyReference::Pinned)
-            .collect(),
+        dependencies: pom_dependencies(root, registry),
         project_files: Map::new(),
         project_files_dir: None,
         configs: Configs::default(),

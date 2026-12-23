@@ -82,7 +82,7 @@ fn parse_projects(arguments: &[String], root: &Path, initializing: bool) -> Resu
                     .with_context(|| format!("Invalid dependency for {name}"))?;
             let reference = match reference {
                 DependencyReference::Nickname(nickname) => {
-                    match models::cached_connector(&nickname)? {
+                    match models::resolve_reference(&nickname)? {
                         Some(dependency) => DependencyReference::Pinned(dependency),
                         None => {
                             eprintln!(
@@ -113,7 +113,7 @@ fn parse_projects(arguments: &[String], root: &Path, initializing: bool) -> Resu
     Ok(projects)
 }
 
-pub(super) fn init(arguments: &[String], root: &Path, with_config: bool) -> Result<()> {
+pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common: &[DependencyReference], api: Option<project::ApiKind>) -> Result<()> {
     let mut starters = Vec::new();
     for Project {
         name,
@@ -121,14 +121,21 @@ pub(super) fn init(arguments: &[String], root: &Path, with_config: bool) -> Resu
         dependencies,
     } in parse_projects(arguments, root, true)?
     {
-        let starter = format!(
-            "format_version: 1\nname: {name}\ngroup: com.example\nversion: '1.0.0'\nfiles:\n  - fileName: {name}.xml\n    flows:\n      - name: {name}\n        steps:\n          - logger: {{ message: Started {name} }}\n"
-        );
-        let mut app: App = serde_yaml::from_str(&starter)?;
-        app.dependencies = dependencies;
-        let mut files = Map::new();
+        let (mut app, mut files) = if api.is_some() {
+            project::starter(&name)?
+        } else {
+            let yaml = format!(
+                "name: {name}\ngroup: com.example\nversion: '1.0.0'\nfiles:\n  - fileName: {name}.xml\n    flows:\n      - name: {name}\n        steps:\n          - logger: {{ message: Started {name} }}\n"
+            );
+            (serde_yaml::from_str::<App>(&yaml)?, Map::new())
+        };
+        project::merge_dependencies(&mut app, common)?;
+        project::merge_dependencies(&mut app, &dependencies)?;
         if with_config {
             project::add_starter_config(&mut app, &mut files)?;
+        }
+        if let Some(api) = api {
+            project::add_starter_api(&mut app, &mut files, api)?;
         }
         let filename = format!("{name}.mewl");
         let yaml = serde_yaml::to_string(&app)?.into_bytes();

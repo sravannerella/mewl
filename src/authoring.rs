@@ -1,4 +1,4 @@
-use super::{Documentation, Map, Node};
+use super::{Documentation, Handler, Map, Node};
 use anyhow::{ensure, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_yaml::{from_value, to_value, Value};
@@ -7,6 +7,8 @@ use std::sync::OnceLock;
 #[derive(Deserialize)]
 struct Schema {
     components: Map<Component>,
+    #[serde(rename = "processorScopes")]
+    processor_scopes: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -54,7 +56,7 @@ fn definition(name: &str) -> Option<&'static Component> {
 }
 
 pub(super) fn processor_scope(name: &str) -> bool {
-    matches!(name, "core:when" | "core:otherwise" | "core:route")
+    schema().processor_scopes.iter().any(|scope| scope == name)
         || definition(name).is_some_and(|entry| {
             entry
                 .properties
@@ -80,6 +82,18 @@ fn take<T: DeserializeOwned>(body: &mut Map<Value>, field: &str) -> Result<Optio
         .map(from_value)
         .transpose()
         .map_err(Into::into)
+}
+
+fn attributes(body: Map<Value>) -> Result<Map<String>> {
+    body.into_iter().map(|(name, value)| {
+        let text = match value {
+            Value::String(value) => value,
+            Value::Bool(value) => value.to_string(),
+            Value::Number(value) => value.to_string(),
+            _ => anyhow::bail!("Attribute {name} expects a string, number, or boolean"),
+        };
+        Ok((name, text))
+    }).collect()
 }
 
 #[derive(Deserialize, Serialize)]
@@ -165,11 +179,26 @@ pub(super) fn lower(component: String, mut body: Map<Value>) -> Result<Node> {
             children.push(node("core:otherwise", Map::new(), steps));
         }
     }
+    if matches!(canonical.as_str(), "scheduler" | "core:scheduler") {
+        let fixed = take(&mut body, "fixed-frequency")?;
+        let cron = take(&mut body, "cron")?;
+        ensure!(fixed.is_none() || cron.is_none(), "A scheduler accepts one scheduling strategy");
+        if let Some((strategy, attrs)) = fixed.map(|attrs| ("core:fixed-frequency", attrs))
+            .or_else(|| cron.map(|attrs| ("core:cron", attrs)))
+        {
+            children.push(node("core:scheduling-strategy", Map::new(), vec![node(strategy, attributes(attrs)?, Vec::new())]));
+        }
+    }
+    let handlers = if matches!(canonical.as_str(), "try" | "core:try") {
+        take::<Vec<Handler>>(&mut body, "on_error")?
+    } else {
+        None
+    };
     if let Some(spec) = definition(&canonical) {
         for (field, property) in &spec.properties {
             if let Some(child) = &property.component {
                 if let Some(attrs) = take(&mut body, field)? {
-                    children.push(node(child, attrs, Vec::new()));
+                    children.push(node(child, attributes(attrs)?, Vec::new()));
                 }
             } else if property.format.as_deref() == Some("routes") {
                 if let Some(routes) = take::<Vec<Vec<Node>>>(&mut body, field)? {
@@ -194,7 +223,18 @@ pub(super) fn lower(component: String, mut body: Map<Value>) -> Result<Node> {
             }
         }
     }
-    let attrs = from_value(to_value(body)?)?;
+    if let Some(handlers) = handlers.filter(|handlers| !handlers.is_empty()) {
+        let handlers = handlers.into_iter().map(|handler| {
+            ensure!(matches!(handler.strategy.as_str(), "continue" | "propagate"), "Unknown error strategy {}", handler.strategy);
+            let mut handler_node = node(&format!("core:on-error-{}", handler.strategy),
+                Map::from([("type".into(), handler.error_type)]), handler.steps);
+            handler_node.description = handler.description;
+            handler_node.documentation = handler.documentation;
+            Ok(handler_node)
+        }).collect::<Result<_>>()?;
+        children.push(node("core:error-handler", Map::new(), handlers));
+    }
+    let attrs = attributes(body)?;
     Ok(node(&canonical, attrs, children))
 }
 
@@ -306,6 +346,43 @@ pub(super) fn fold(value: &Node) -> Option<(&str, Map<Value>)> {
         }
         body.insert("when".into(), to_value(&branches).ok()?);
         return Some((name, body));
+    }
+    if name == "scheduler" {
+        if let [wrapper] = value.children.as_slice() {
+            if wrapper.component == "core:scheduling-strategy" && simple(wrapper) && wrapper.attrs.is_empty() {
+                if let [strategy] = wrapper.children.as_slice() {
+                    let key = strategy.component.strip_prefix("core:")?;
+                    if matches!(key, "fixed-frequency" | "cron") && simple(strategy) && strategy.children.is_empty() {
+                        body.insert(key.into(), to_value(&strategy.attrs).ok()?);
+                        return Some((name, body));
+                    }
+                }
+            }
+        }
+    }
+    if name == "try" {
+        if let Some((handler, steps)) = value.children.split_last() {
+            if handler.component == "core:error-handler" && simple(handler) && handler.attrs.is_empty() {
+                let handlers = handler.children.iter().map(|entry| {
+                    let strategy = entry.component.strip_prefix("core:on-error-")?;
+                    if !matches!(strategy, "continue" | "propagate") || entry.attrs.len() != 1
+                        || entry.file_name.is_some() || entry.text.is_some()
+                    {
+                        return None;
+                    }
+                    Some(Handler {
+                        strategy: strategy.into(), error_type: entry.attrs.get("type")?.clone(),
+                        description: entry.description.clone(), documentation: entry.documentation.clone(),
+                        steps: entry.children.clone(),
+                    })
+                }).collect::<Option<Vec<_>>>()?;
+                if !steps.is_empty() {
+                    body.insert("steps".into(), to_value(steps).ok()?);
+                }
+                body.insert("on_error".into(), to_value(handlers).ok()?);
+                return Some((name, body));
+            }
+        }
     }
     if let [child] = value.children.as_slice() {
         for (field, property) in &spec.properties {
