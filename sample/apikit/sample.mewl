@@ -23,15 +23,29 @@ files:
     source:
       http:listener:
         config-ref: health-http
-        path: /api/*
+        path: /api/v1/*
+      children:
+      - http:response:
+          statusCode: '#[vars.httpStatus default 200]'
     steps:
+    - logger:
+        message: '#["START health " ++ correlationId]'
     - apikit:router:
         config-ref: sample-api
+    - logger:
+        message: '#["END health " ++ correlationId]'
+    on_error:
+    - strategy: propagate
+      error_type: ANY
+      steps:
+      - logger:
+          level: ERROR
+          message: '#["END health error " ++ correlationId]'
   - name: get:\health:sample-api
     steps:
     - flow-ref:
         name: health-implementation
-- fileName: implementation/get-health.xml
+- fileName: implementation/get-health-impl.xml
   flows:
   - name: health-implementation
     kind: subflow

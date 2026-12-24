@@ -564,7 +564,7 @@ pub(super) fn add_starter_config(app: &mut App, files: &mut Map<Vec<u8>>) -> Res
         }
     }
     let common = if http {
-        "http:\n  host: localhost\n  port: \"8081\"\n  path: /health\n"
+        "http:\n  host: localhost\n  port: \"8081\"\n  path: /api/v1/health\n"
     } else {
         "application:\n  environment: local\n"
     };
@@ -659,33 +659,11 @@ pub(super) fn add_starter_api(app: &mut App, files: &mut Map<Vec<u8>>, api: ApiK
         merge_dependencies(app, &dependency_arguments([api_dependency])?)?;
     }
     let name = &app.name;
-    let (extension, spec) = match api {
-        ApiKind::Raml => ("raml", format!("#%RAML 1.0
-title: {name}
-version: v1
-/health:
-  get:
-    responses:
-      200:
-        body:
-          application/json:
-")),
-        ApiKind::Oas => ("yaml", format!("openapi: 3.0.3
-info:
-  title: {name}
-  version: 1.0.0
-paths:
-  /health:
-    get:
-      responses:
-        '200':
-          description: Healthy
-          content:
-            application/json:
-              schema:
-                type: object
-")),
+    let (extension, template) = match api {
+        ApiKind::Raml => ("raml", include_str!("templates/api/health.raml")),
+        ApiKind::Oas => ("yaml", include_str!("templates/api/health.yaml")),
     };
+    let spec = template.replace("__PROJECT_NAME__", name);
     let spec_path = format!("api/{name}.{extension}");
     let config = format!("{name}-api");
     let target = format!(r"get:\health:{config}");
@@ -702,12 +680,15 @@ paths:
         files.insert("resources/config/common.yaml".into(), br#"http:
   host: localhost
   port: "8081"
-  path: '/api/*'
+  path: '/api/v1/*'
 "#.to_vec());
     } else {
-        source.attrs.insert("path".into(), "/api/*".into());
+        source.attrs.insert("path".into(), "/api/v1/*".into());
     }
-    main.steps = vec![serde_yaml::from_str(&format!("apikit:router: {{ config-ref: {config} }}"))?];
+    source.attrs.remove("allowedMethods");
+    let dispatch = main.steps.iter_mut().find(|step| step.component == "flow-ref")
+        .context("Expected health flow reference in the starter")?;
+    *dispatch = serde_yaml::from_str(&format!("apikit:router: {{ config-ref: {config} }}"))?;
     app.files[0].flows.push(serde_yaml::from_str(&format!(
         "name: {target}
 steps:
@@ -732,7 +713,11 @@ pub(super) fn starter(name: &str) -> Result<(App, Map<Vec<u8>>)> {
 
 pub(super) fn add_agent_guides(project: &Path, files: &mut Map<Vec<u8>>) -> Result<()> {
     for (name, content) in [
-        ("AGENT.md", include_bytes!("templates/AGENT.md").as_slice()),
+        ("AGENT.md", concat!(
+            include_str!("templates/AGENT.md"),
+            "\n",
+            include_str!("../docs/application-checks.md")
+        ).as_bytes()),
         ("AGENTS.md", concat!(
             "# Project guidance\n\nRead [AGENT.md](AGENT.md) for this project’s authoring rules. ",
             "Use the workflow below to validate and generate Mule XML.\n\n",

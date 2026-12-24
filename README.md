@@ -27,7 +27,7 @@ mewl validate order-api.mewl --json
 mewl generate order-api.mewl
 ```
 
-The starter serves `GET /health` on port 8081. Add `--with-config` at initialization to put the HTTP settings in `resources/config/common.yaml`. Add `--with-api RAML` or `--with-api OAS` for an APIKit starter that serves `GET /api/health`.
+The starter serves `GET /api/v1/health` on port 8081. Add `--with-config` at initialization to put the HTTP settings in `resources/config/common.yaml`. Add `--with-api RAML` or `--with-api OAS` to scaffold a contract and APIKit router for the same endpoint.
 
 ## Common commands
 

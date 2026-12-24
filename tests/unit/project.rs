@@ -36,3 +36,158 @@ fn rejects_doctype_and_path_escape(){
     assert!(parse_xml(br#"<!DOCTYPE mule [<!ENTITY x "x">]><mule xmlns="http://www.mulesoft.org/schema/mule/core">&x;</mule>"#).is_err());
     assert!(safe_relative(Path::new("../pom.xml")).is_err());
 }
+
+#[test]
+fn init_embeds_application_rules_and_preserves_existing_agent_guidance() {
+    let directory = tempfile::tempdir().unwrap();
+    init(directory.path(), Some("orders"), false, &[], None).unwrap();
+    let path = directory.path().join("AGENT.md");
+    let guide = fs::read_to_string(&path).unwrap();
+    for rule in 1..=14 {
+        assert!(
+            guide.contains(&format!("APP-{rule:02}")),
+            "missing APP-{rule:02}"
+        );
+    }
+    for phrase in [
+        "reconcile drift before generating",
+        "small XML edit",
+        "external DataWeave script",
+        "read-only probe per required dependency",
+        "HTTP 504",
+        "${secure::property.name}",
+    ] {
+        assert!(guide.contains(phrase), "missing {phrase}");
+    }
+    assert_eq!(
+        fs::read_to_string(directory.path().join("AGENTS.md"))
+            .unwrap()
+            .matches("[AGENT.md](AGENT.md)")
+            .count(),
+        1
+    );
+
+    fs::write(&path, "Project-specific instructions").unwrap();
+    init(directory.path(), Some("orders"), false, &[], None).unwrap();
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "Project-specific instructions"
+    );
+}
+
+#[test]
+fn api_starters_keep_health_path_logs_and_contract_in_sync() {
+    for (kind, extension) in [(ApiKind::Raml, "raml"), (ApiKind::Oas, "yaml")] {
+        for config in [false, true] {
+            let (mut app, mut files) = starter("orders").unwrap();
+            if config {
+                add_starter_config(&mut app, &mut files).unwrap();
+            }
+            add_starter_api(&mut app, &mut files, kind).unwrap();
+            let main = &app.files[0].flows[0];
+            let source = main.source.as_ref().unwrap();
+            assert_eq!(source.component, "http:listener");
+            if config {
+                assert_eq!(source.attrs["path"], "${http.path}");
+                let common: serde_yaml::Value =
+                    serde_yaml::from_slice(&files["resources/config/common.yaml"]).unwrap();
+                assert_eq!(common["http"]["path"].as_str(), Some("/api/v1/*"));
+            } else {
+                assert_eq!(source.attrs["path"], "/api/v1/*");
+            }
+            assert!(main.steps[0].attrs["message"].contains("START"));
+            assert_eq!(main.steps[1].component, "apikit:router");
+            assert!(main.steps[2].attrs["message"].contains("END"));
+            assert!(main.on_error[0].steps[0].attrs["message"].contains("END"));
+            assert_eq!(app.files[0].flows[1].name, r"get:\health:orders-api");
+            assert_eq!(app.files[1].name, "implementation/get-health-impl.xml");
+            assert_eq!(
+                app.files[0].flows[1].steps[0].attrs["name"],
+                app.files[1].flows[0].name
+            );
+
+            let spec: serde_yaml::Value =
+                serde_yaml::from_slice(&files[&format!("resources/api/orders.{extension}")])
+                    .unwrap();
+            let (base, responses, health) = if extension == "raml" {
+                (
+                    &spec["baseUri"],
+                    &spec["/health"]["get"]["responses"],
+                    &spec["types"]["Health"],
+                )
+            } else {
+                (
+                    &spec["servers"][0]["url"],
+                    &spec["paths"]["/health"]["get"]["responses"],
+                    &spec["components"]["schemas"]["Health"],
+                )
+            };
+            assert!(base.as_str().unwrap().ends_with("/api/v1"));
+            for code in [200, 503] {
+                let key = if extension == "raml" {
+                    serde_yaml::Value::from(code)
+                } else {
+                    code.to_string().into()
+                };
+                assert!(responses.as_mapping().unwrap().contains_key(key));
+            }
+            for key in ["status", "message", "correlationId", "timestamp"] {
+                assert!(
+                    health["properties"].get(key).is_some(),
+                    "{extension} is missing {key}"
+                );
+            }
+            assert_eq!(
+                health["properties"]["status"]["enum"][0].as_str(),
+                Some("up")
+            );
+            assert_eq!(
+                health["properties"]["status"]["enum"][1].as_str(),
+                Some("down")
+            );
+        }
+    }
+}
+
+#[test]
+fn multi_probe_sample_uses_bounded_read_only_routes_with_fallback() {
+    let app: App =
+        serde_yaml::from_str(include_str!("../../sample/multi-probe/health-probes.mewl")).unwrap();
+    let source = app.files[0].flows[0].source.as_ref().unwrap();
+    assert_eq!(source.attrs["path"], "/api/v1/*");
+    assert!(source.children[0].attrs["statusCode"].contains("vars.httpStatus"));
+    let implementation = &app.files[1];
+    assert_eq!(implementation.name, "implementation/get-health-impl.xml");
+    let scope = &implementation.flows[0].steps[0];
+    let scatter = &scope.children[0];
+    assert_eq!(scatter.component, "scatter-gather");
+    let timeout: u32 = scatter.attrs["timeout"].parse().unwrap();
+    assert_eq!(scatter.children.len(), 2);
+    let common = &app.files[2];
+    assert_eq!(common.name, "common/http-common.xml");
+    for (route, probe) in scatter.children.iter().zip(&common.flows) {
+        assert_eq!(route.component, "core:route");
+        let attempt = &route.children[0];
+        assert_eq!(attempt.component, "try");
+        assert_eq!(attempt.children[0].attrs["name"], probe.name);
+        let handler = &attempt.children[2].children[0];
+        assert_eq!(handler.component, "core:on-error-continue");
+        assert_eq!(handler.children[0].attrs["value"], "#[{up: false}]");
+
+        let operation = &probe.steps[0];
+        assert_eq!(operation.component, "http:request");
+        assert_eq!(operation.attrs["method"], "GET");
+        let response_timeout: u32 = operation.attrs["responseTimeout"].parse().unwrap();
+        assert!(response_timeout > 0 && response_timeout < timeout);
+    }
+    assert!(scope.children[2].attrs["value"].contains("503"));
+    let fallback = &scope.children[3].children[0].children[0];
+    assert_eq!(fallback.component, "ee:transform");
+    let status = &fallback
+        .children
+        .iter()
+        .find(|child| child.component == "ee:variables")
+        .unwrap()
+        .children[0];
+    assert!(status.text.as_ref().unwrap().ends_with("503"));
+}

@@ -1,6 +1,6 @@
 # Mewl application checks
 
-This policy applies to every Mule application authored in `.mewl`, including scheduler, batch, and FTP projects. It defines candidate rules for the application mode of `mewl check`. The Exchange rulesets cover the API contract separately. [API contract checks](check-practices.md)
+This policy applies to every Mule application authored in `.mewl`, including scheduler, batch, and FTP projects. It defines candidate rules for the planned application mode of `mewl check`. Agents should follow these rules when authoring code. The Exchange rulesets cover the API contract separately. [API contract checks](https://github.com/sravannerella/mule-rusty/blob/docs/mewl-check-practices/docs/check-practices.md)
 
 For deterministic checks, read the `.mewl` source and the referenced DataWeave, API specifications, and Maven dependency metadata. Attach findings to the source file and node. For runtime behavior, use repeatable test evidence such as MUnit. Report **Skip** with the missing evidence when static analysis cannot establish the outcome. Missing expected source declarations are **Fail** when the relevant inputs are available.
 
@@ -19,6 +19,7 @@ For deterministic checks, read the `.mewl` source and the referenced DataWeave, 
 | APP-11 | Secure properties dependency and references | When the application uses secrets, declare the Mule Secure Configuration Properties module dependency and configure the secure property source. Known credential fields must use `${secure::property.name}`. Check that declared references can be connected to the secure property source without exposing the values. Keep ordinary environment configuration in `common.yaml` where applicable. |
 | APP-12 | Retry eligibility | Retry only operations whose idempotency is known, such as an ordinary GET or PUT. Review connector-specific operations for their actual side effects. Reuse of the HTTP method alone cannot establish the safety of a larger scope containing multiple operations. |
 | APP-13 | Retry only approved failures | For eligible operations, retry request timeouts, rate limiting (HTTP 429), and service timeouts (including HTTP 504). HTTP 504 is the service-timeout exception for 5xx. Propagate other failures immediately, including 400, 401, 404, and other 5xx/internal server errors. An unconditional Until Successful around an operation that can emit both kinds of error does not meet the policy. Verify error classification and propagation using connector metadata and test evidence. |
+| APP-14 | Read-only parallel health probes | When readiness depends on multiple connectors, use Scatter-Gather with one bounded, read-only probe per required dependency. Use safe operations such as a read-only GET, Salesforce server timestamp, or a database `SELECT 1`. Catch each route’s errors and return a small up/down result without exposing upstream payloads. Report overall `down` and HTTP 503 when any required probe fails. Validate route structure locally and use MUnit to exercise success, failure, and timeout. |
 
 Component labels remain optional. The response and logging rules use the Mule event correlation ID as their value source.
 

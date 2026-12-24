@@ -1,0 +1,7 @@
+probe:
+  systemA:
+    host: localhost
+    port: "8082"
+  systemB:
+    host: localhost
+    port: "8083"

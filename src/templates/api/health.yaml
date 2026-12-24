@@ -1,0 +1,34 @@
+openapi: 3.0.3
+info:
+  title: __PROJECT_NAME__
+  version: v1
+servers:
+  - url: http://localhost:8081/api/v1
+paths:
+  /health:
+    get:
+      operationId: get-health
+      description: Report whether the application and its required dependencies are ready.
+      responses:
+        '200':
+          description: Application is ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '503':
+          description: A required dependency is unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+components:
+  schemas:
+    Health:
+      type: object
+      required: [status, message, correlationId, timestamp]
+      properties:
+        status: { type: string, enum: [up, down] }
+        message: { type: string }
+        correlationId: { type: string }
+        timestamp: { type: string, format: date-time }

@@ -13,10 +13,19 @@ files:
     flows:
       - name: sample
         source:
-          http:listener: { config-ref: health-http, path: /health }
+          http:listener: { config-ref: health-http, path: /api/v1/health, allowedMethods: GET }
+          children:
+            - http:response: { statusCode: '#[vars.httpStatus default 200]' }
         steps:
+          - logger: { message: '#["START health " ++ correlationId]' }
           - flow-ref: { name: health-implementation }
-  - fileName: implementation/get-health.xml
+          - logger: { message: '#["END health " ++ correlationId]' }
+        on_error:
+          - strategy: propagate
+            error_type: ANY
+            steps:
+              - logger: { level: ERROR, message: '#["END health error " ++ correlationId]' }
+  - fileName: implementation/get-health-impl.xml
     flows:
       - name: health-implementation
         kind: subflow

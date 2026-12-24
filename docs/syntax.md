@@ -23,7 +23,7 @@ files:
     flows:
       - name: health
         source:
-          http:listener: { config-ref: health-http, path: /health }
+          http:listener: { config-ref: health-http, path: /api/v1/health }
         steps:
           - flow-ref: { name: health-implementation }
   - fileName: implementation/get-health.xml
@@ -137,7 +137,7 @@ files:
     flows:
       - name: sample
         source:
-          http:listener: { config-ref: health-http, path: '/api/*' }
+          http:listener: { config-ref: health-http, path: '/api/v1/*' }
         steps:
           - apikit:router: { config-ref: sample-api }
       - name: get:\health:sample-api

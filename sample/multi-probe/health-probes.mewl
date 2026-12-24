@@ -1,0 +1,102 @@
+name: health-probes
+group: com.example
+version: "1.0.0"
+dependencies:
+  - org.mule.connectors:mule-http-connector:1.10.3
+  - org.mule.modules:mule-apikit-module:1.13.8
+configs:
+  fileName: global.xml
+  components:
+    - configuration-properties: { file: config/common.yaml }
+    - http:listener-config:
+        name: health-http
+        connection: { host: localhost, port: "8081" }
+    - apikit:config:
+        name: health-probes-api
+        api: api/health-probes.raml
+        httpStatusVarName: httpStatus
+        outboundHeadersMapName: outboundHeaders
+    - http:request-config: { name: system-a }
+      children:
+        - http:request-connection: { host: "${probe.systemA.host}", port: "${probe.systemA.port}" }
+    - http:request-config: { name: system-b }
+      children:
+        - http:request-connection: { host: "${probe.systemB.host}", port: "${probe.systemB.port}" }
+files:
+  - fileName: health-probes.xml
+    flows:
+      - name: health-probes
+        source:
+          http:listener: { config-ref: health-http, path: '/api/v1/*' }
+          children:
+            - http:response: { statusCode: '#[vars.httpStatus default 200]' }
+        steps:
+          - logger: { message: '#["START health " ++ correlationId]' }
+          - apikit:router: { config-ref: health-probes-api }
+          - logger: { message: '#["END health " ++ correlationId]' }
+        on_error:
+          - strategy: propagate
+            error_type: ANY
+            steps:
+              - logger: { level: ERROR, message: '#["END health error " ++ correlationId]' }
+      - name: 'get:\health:health-probes-api'
+        steps:
+          - flow-ref: { name: health-implementation }
+  - fileName: implementation/get-health-impl.xml
+    flows:
+      - name: health-implementation
+        kind: subflow
+        steps:
+          - try:
+              steps:
+                - scatter-gather:
+                    timeout: 3500
+                    routes:
+                      - - try:
+                            steps:
+                              - flow-ref: { name: probe-system-a }
+                              - set-payload: { value: '#[{up: true}]' }
+                            on_error:
+                              - strategy: continue
+                                error_type: ANY
+                                steps:
+                                  - set-payload: { value: '#[{up: false}]' }
+                      - - try:
+                            steps:
+                              - flow-ref: { name: probe-system-b }
+                              - set-payload: { value: '#[{up: true}]' }
+                            on_error:
+                              - strategy: continue
+                                error_type: ANY
+                                steps:
+                                  - set-payload: { value: '#[{up: false}]' }
+                - transform: { payload: dw/probe-health.dwl }
+                - set-variable:
+                    variableName: httpStatus
+                    value: '#[if (payload.status == "up") 200 else 503]'
+              on_error:
+                - strategy: continue
+                  error_type: ANY
+                  steps:
+                    - transform:
+                        payload: dw/health-down.dwl
+                        variables:
+                          httpStatus: 503
+  - fileName: common/http-common.xml
+    flows:
+      - name: probe-system-a
+        kind: subflow
+        steps:
+          - http:request:
+              config-ref: system-a
+              method: GET
+              path: /health
+              responseTimeout: 1500
+      - name: probe-system-b
+        kind: subflow
+        steps:
+          - http:request:
+              config-ref: system-b
+              method: GET
+              path: /health
+              responseTimeout: 1500
