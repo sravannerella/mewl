@@ -39,6 +39,7 @@ The starter serves `GET /health` on port 8081. Add `--with-config` at initializa
 | Find components in the cached models | `mewl model --file order-api.mewl --module http --search listener` |
 | Look up the Mewl syntax for an error handler | `mewl syntax on_error` |
 | Check the YAML before generating | `mewl validate order-api.mewl --json` |
+| Check an API contract against Exchange rules | `mewl check --file api-checks.yaml --json` |
 | Generate or update Mule XML | `mewl generate order-api.mewl` |
 
 Run `mewl .` beside an existing `pom.xml` and `src/main/mule` to import supported flows. Edit the resulting `.mewl` file, then run `mewl generate` in the same directory to update the listed XML files. Initialization adds `AGENT.md` for project authoring rules and `AGENTS.md` for the agent workflow and command reference.

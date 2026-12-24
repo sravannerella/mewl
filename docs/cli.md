@@ -4,6 +4,8 @@ Run commands from the Mule project directory. Use `mewl --version` to check the 
 
 Maven and JDK 17 or newer are needed to resolve connector dependencies and load their models. Set `MEWL_HOME` to select the connector cache and nickname database. Mewl prints the database path after installation.
 
+Use `mewl check --file api-checks.yaml` to check RAML or OpenAPI against pinned Exchange rules. Add `--json` for machine-readable results. See the [API checks catalog](check-practices.md) for rule IDs and setup requirements.
+
 ## Generate or update a project
 
 1. Run `mewl . --name order-api` to start a project, or run `mewl .` beside an existing project's `pom.xml` and `src/main/mule` to import its flows.

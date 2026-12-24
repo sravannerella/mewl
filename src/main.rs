@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod api_check;
 mod authoring;
 mod batch;
 mod import;
@@ -38,6 +39,19 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Check an API contract against pinned Exchange governance rules.
+    #[command(after_help = "Example: mewl check --file api-checks.yaml --json")]
+    Check {
+        /// YAML policy containing the API path and per-rule toggles.
+        #[arg(long)]
+        file: PathBuf,
+        /// Override the API entry file specified in the policy.
+        #[arg(long)]
+        spec: Option<PathBuf>,
+        /// Print the per-rule results as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Start with YAML in a new directory or export an existing Mule project.
     #[command(name = ".")]
     #[command(after_help = "Example: mewl . --name order-api --with-config")]
@@ -1399,6 +1413,18 @@ fn install(input: &Path, stdin: bool) -> Result<()> {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::Check { file, spec, json } => match api_check::run(&file, spec.as_deref(), json) {
+            Ok(false) => Ok(()),
+            Ok(true) => std::process::exit(1),
+            Err(error) => {
+                if json {
+                    println!("{}", serde_json::json!({ "version": 1, "error": format!("{error:#}") }));
+                } else {
+                    eprintln!("Error: {error:#}");
+                }
+                std::process::exit(2);
+            }
+        },
         Command::Init { name, projects, with_config, with_deps, with_api, output } => {
             let dependencies = project::dependency_arguments(with_deps.iter().map(String::as_str))?;
             if projects.is_empty() {
