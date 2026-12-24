@@ -30,6 +30,7 @@ Maven and JDK 17 or newer are needed to resolve connector dependencies and load 
 | `mewl prepare .` | Resolve dependencies from a Maven project directory and record its connector models. Pass a `.mewl` file to install from its declarations. With no argument, Mewl uses the authoring file if present. |
 | `mewl syntax on_error` | Read the bundled example for flow and Try error handlers. Run `mewl syntax` for the whole authoring guide. |
 | `mewl model --file order-api.mewl --module http --search listener` | List matching components. Use `--role config` to filter by role or `--component http:listener` to get one component’s metadata. |
+| `mewl model --file salesforce-sapi.mewl --component salesforce:sfdc-config --child salesforce:basic-connection --parameters` | Read the parameters for a nested connection in its parent context. Repeat `--child` for a deeper path. Use `--parameters` with any `--component` for just its parameter metadata. |
 | `mewl model --stdin < order-api.mewl` | Read cached models for the exact versions declared in the input. Run `mewl model --project .` to read models from a prepared Maven project, or `mewl model` for the locally selected models. |
 | `mewl inspect connector.jar --cache .mewl/cache` | Inspect a local connector JAR and write its scan report to a cache directory. |
 | `mewl remember my-http org.mule.connectors:mule-http-connector:1.10.3` | Save or update a nickname for a pinned Maven coordinate in the local cache. |

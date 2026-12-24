@@ -292,15 +292,7 @@ function activate(context) {
     vscode.languages.registerCodeActionsProvider(mewlDocuments, {
       provideCodeActions(document, _range, context) {
         const reported = context.diagnostics.filter(item => item.source === "Mewl");
-        const missing = reported.filter(item => item.code === "dependency-unresolved");
         const actions = [];
-        if (missing.length) {
-          const action = new vscode.CodeAction("Install Mewl dependencies", vscode.CodeActionKind.QuickFix);
-          action.command = { title: action.title, command: "mewl.install", arguments: [document.uri.toString()] };
-          action.diagnostics = missing;
-          action.isPreferred = true;
-          actions.push(action);
-        }
         const stored = diagnosticFixes.get(document.uri.toString());
         if (stored?.version === document.version) {
           for (const diagnostic of reported.filter(item => item.code === "connector-namespace-required")) {
@@ -356,6 +348,11 @@ function activate(context) {
           return undefined;
         }
         const structural = dependencyHover(document, position) ?? layoutHover(document, position);
+        const dependencyError = diagnostics.get(document.uri)?.find(item =>
+          item.code === "dependency-unresolved" && item.range.contains(position));
+        if (dependencyError) {
+          return installModelHover(document, dependencyError, structural);
+        }
         if (structural) {
           return structural;
         }
@@ -511,6 +508,14 @@ function dependencyCoordinate(entry) {
   return typeof coordinate === "string" &&
     /^[A-Za-z0-9._-]+:[A-Za-z0-9._-]+:[A-Za-z0-9._-]+$/.test(coordinate) &&
     !/:(LATEST|RELEASE)$/i.test(coordinate) ? coordinate : undefined;
+}
+
+function installModelHover(document, diagnostic, structural) {
+  const args = encodeURIComponent(JSON.stringify([document.uri.toString()]));
+  const contents = new vscode.MarkdownString();
+  contents.isTrusted = { enabledCommands: ["mewl.install"] };
+  contents.appendMarkdown(`[Install connector models](command:mewl.install?${args})`);
+  return new vscode.Hover([contents, ...(structural?.contents ?? [])], diagnostic.range);
 }
 
 function dependencyHover(document, position) {

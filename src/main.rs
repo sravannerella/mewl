@@ -105,7 +105,7 @@ enum Command {
     #[command(after_help = "Example: mewl forget my-http")]
     Forget { nickname: String },
     /// List or inspect components from locally cached connector models.
-    #[command(after_help = "Examples:\n  mewl model --file salesforce-sapi.mewl --module salesforce --search timestamp\n  mewl model --file salesforce-sapi.mewl --component salesforce:get-server-timestamp")]
+    #[command(after_help = "Examples:\n  mewl model --file salesforce-sapi.mewl --module salesforce --search timestamp\n  mewl model --file salesforce-sapi.mewl --component salesforce:sfdc-config --child salesforce:basic-connection --parameters")]
     Model(reference::ModelArgs),
     /// Read the bundled Mewl syntax guide or a specific topic.
     #[command(after_help = "Examples:\n  mewl syntax\n  mewl syntax on_error")]
@@ -886,11 +886,6 @@ fn compile_validated(a: &App, r: &Registry, base: &Path) -> Result<Map<Vec<u8>>>
 
 fn render_application(a: &App, r: &Registry, mut files: Map<Vec<u8>>) -> Result<Map<Vec<u8>>> {
     xml_name(&a.name)?;
-    for (_, flows) in a.flow_files() {
-        for flow in flows {
-            xml_name(&flow.name)?;
-        }
-    }
     let mut config_names = BTreeSet::new();
     for c in a.configuration_nodes() {
         let Some(name) = c.attrs.get("name") else { continue };
@@ -914,6 +909,7 @@ fn render_application(a: &App, r: &Registry, mut files: Map<Vec<u8>>) -> Result<
     for (name, flows) in a.flow_files() {
         let (mut body, mut used) = configs.remove(name).unwrap_or_default();
         for f in flows {
+            ensure!(!f.name.trim().is_empty(), "Flow name must not be empty");
             let tag = if f.kind == FlowKind::Subflow {
                 "sub-flow"
             } else {

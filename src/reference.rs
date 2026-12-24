@@ -43,6 +43,12 @@ pub(super) struct ModelArgs {
     /// Print just one qualified component as JSON.
     #[arg(long, conflicts_with_all = ["module", "search", "role"])]
     component: Option<String>,
+    /// Select a nested child of --component. Repeat to follow a deeper path.
+    #[arg(long, requires = "component")]
+    child: Vec<String>,
+    /// Print only the selected component's parameter names and metadata.
+    #[arg(long, requires = "component")]
+    parameters: bool,
 }
 
 #[derive(Deserialize)]
@@ -97,18 +103,42 @@ pub(super) fn model(args: ModelArgs) -> Result<()> {
     }
     if let Some(component) = args.component {
         let (prefix, name) = super::split(&component).context("Use --component with a qualified name such as core:logger")?;
-        let rule = super::rule(&registry, &component)
+        let mut rule = super::rule(&registry, &component)
             .with_context(|| format!("Cannot find `{component}` in the selected models. Run mewl install for the project or try mewl model --search {name}."))?;
         let module = &registry.modules[prefix];
-        let mut detail = serde_json::to_value(rule)?;
-        detail["component"] = component.as_str().into();
+        let mut selected = component.as_str();
+        for child in &args.child {
+            ensure!(rule.children.contains(child) || rule.children_by_element.contains_key(child),
+                "`{child}` is not a child of `{selected}`. Available children: {}.", rule.children.join(", "));
+            rule = rule.children_by_element.get(child)
+                .or_else(|| super::rule(&registry, child).ok())
+                .with_context(|| format!("No model is available for child `{child}` under `{selected}`."))?;
+            selected = child;
+        }
+        let mut detail = if args.parameters {
+            serde_json::json!({
+                "required": rule.required,
+                "optional": rule.optional,
+                "parameters": rule.parameters,
+            })
+        } else {
+            serde_json::to_value(rule)?
+        };
+        detail["component"] = selected.into();
+        if !args.child.is_empty() {
+            detail["path"] = serde_json::to_value(std::iter::once(&component).chain(&args.child).collect::<Vec<_>>())?;
+        }
+        if args.parameters {
+            println!("{}", serde_json::to_string_pretty(&detail)?);
+            return Ok(());
+        }
         if let Some(dependency) = &module.dependency {
             detail["dependency"] = serde_json::to_value(dependency)?;
         }
-        if let Some(spec) = super::authoring::component(&component) {
+        if let Some(spec) = super::authoring::component(selected) {
             detail["mewl"] = serde_json::to_value(spec)?;
         }
-        if matches!(component.as_str(), "core:try" | "core:error-handler" | "core:on-error-continue" | "core:on-error-propagate") {
+        if matches!(selected, "core:try" | "core:error-handler" | "core:on-error-continue" | "core:on-error-propagate") {
             detail["syntax"] = "mewl syntax on_error".into();
         }
         println!("{}", serde_json::to_string_pretty(&detail)?);

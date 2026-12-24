@@ -56,6 +56,7 @@ A configuration goes under `configs.components`, an event source goes under `sou
 mewl model --file salesforce-sapi.mewl --module salesforce --search timestamp
 mewl model --file salesforce-sapi.mewl --module salesforce --role config
 mewl model --file salesforce-sapi.mewl --component salesforce:get-server-timestamp
+mewl model --file salesforce-sapi.mewl --component salesforce:sfdc-config --child salesforce:basic-connection --parameters
 ```
 
 ## on_error
@@ -123,4 +124,23 @@ Transform fields accept a DataWeave path relative to `resources/`, scalar litera
     variables:
       httpStatus: 500
       customerId: "#[payload.customerId]"
+```
+
+
+## apikit
+
+The APIKit starter uses a listener and router in the main flow. APIKit dispatches to a flow named by the HTTP method, resource path, and APIKit config name. For example, `get:\health:sample-api` handles `GET /health` for the `sample-api` config. Keep the backslash in the YAML flow name. Use a plain or single-quoted scalar.
+
+```yaml
+files:
+  - fileName: sample.xml
+    flows:
+      - name: sample
+        source:
+          http:listener: { config-ref: health-http, path: '/api/*' }
+        steps:
+          - apikit:router: { config-ref: sample-api }
+      - name: get:\health:sample-api
+        steps:
+          - flow-ref: { name: health-implementation }
 ```

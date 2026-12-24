@@ -1,0 +1,40 @@
+name: sample
+group: com.example
+version: 1.0.0
+dependencies:
+- org.mule.connectors:mule-http-connector:1.10.3
+- org.mule.modules:mule-apikit-module:1.13.8
+configs:
+  components:
+  - http:listener-config:
+      connection:
+        host: localhost
+        port: '8081'
+      name: health-http
+  - apikit:config:
+      api: api/sample.raml
+      httpStatusVarName: httpStatus
+      name: sample-api
+      outboundHeadersMapName: outboundHeaders
+files:
+- fileName: sample.xml
+  flows:
+  - name: sample
+    source:
+      http:listener:
+        config-ref: health-http
+        path: /api/*
+    steps:
+    - apikit:router:
+        config-ref: sample-api
+  - name: get:\health:sample-api
+    steps:
+    - flow-ref:
+        name: health-implementation
+- fileName: implementation/get-health.xml
+  flows:
+  - name: health-implementation
+    kind: subflow
+    steps:
+    - transform:
+        payload: dw/health-check.dwl

@@ -688,16 +688,12 @@ paths:
     };
     let spec_path = format!("api/{name}.{extension}");
     let config = format!("{name}-api");
-    let target = format!("{name}-get-health");
+    let target = format!(r"get:\health:{config}");
     let super::Configs::Grouped(configs) = &mut app.configs else {
         bail!("Expected grouped starter configuration");
     };
     configs.components.push(serde_yaml::from_str(&format!(
         "apikit:config: {{ name: {config}, api: {spec_path}, outboundHeadersMapName: outboundHeaders, httpStatusVarName: httpStatus }}
-children:
-  - apikit:flow-mappings: {{}}
-    children:
-      - apikit:flow-mapping: {{ resource: /health, action: get, flow-ref: {target} }}
 "
     ))?);
     let main = &mut app.files[0].flows[0];
@@ -712,7 +708,7 @@ children:
         source.attrs.insert("path".into(), "/api/*".into());
     }
     main.steps = vec![serde_yaml::from_str(&format!("apikit:router: {{ config-ref: {config} }}"))?];
-    app.files[1].flows.push(serde_yaml::from_str(&format!(
+    app.files[0].flows.push(serde_yaml::from_str(&format!(
         "name: {target}
 steps:
   - flow-ref: {{ name: health-implementation }}
