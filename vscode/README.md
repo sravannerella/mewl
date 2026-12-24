@@ -20,6 +20,14 @@ Use **Ctrl+Space** for root properties, component names, shorthand parameters, a
 
 For inline TLS, add `tls:context` under the HTTP connection's `children`. Press **Ctrl+Space** within its `parameters` to see supported settings, or within its `children` to add stores. The HTTP parameter `tlsContext` takes a named TLS context reference.
 
+## Model search and connector nicknames
+
+Open **Mewl: Show Connector Model** and use the search box to find components, parameters, and descriptions. **Refresh model** reloads the current application's model from the CLI cache. Refresh can see dependency edits without reopening the panel.
+
+Use **Connector nicknames** in the model panel or **Mewl: Manage Connector Nicknames** in the Command Palette. Select a saved nickname to edit its `group:artifact:version`. The new coordinate applies where projects use that nickname. Install dependencies to cache a newly selected connector version.
+
+Dynamic Evaluate is available as `ee:dynamic-evaluate` in the Mule EE Core model. Use `mewl syntax dynamic_evaluate` for an example.
+
 ## Run from source
 
 Install Node.js, then run these commands from the repository root.

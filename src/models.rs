@@ -171,6 +171,14 @@ fn core_catalog() -> &'static CoreCatalog {
     })
 }
 
+fn ee_catalog() -> &'static CoreCatalog {
+    static CATALOG: OnceLock<CoreCatalog> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        serde_json::from_str(include_str!("models/ee-elements.json"))
+            .expect("Bundled Mule EE catalog must be valid")
+    })
+}
+
 fn builtins() -> Registry {
     let rule = |role, required: &[&str], optional: &[&str], children: &[&str]| Rule {
         role,
@@ -340,41 +348,7 @@ fn builtins() -> Registry {
                 module(
                     "http://www.mulesoft.org/schema/mule/ee/core",
                     "mule-ee.xsd",
-                    Map::from([
-                        (
-                            "transform".into(),
-                            rule(Role::Processor, &[], &[], &["ee:message", "ee:variables"]),
-                        ),
-                        (
-                            "message".into(),
-                            rule(Role::Child, &[], &[], &["ee:set-payload", "ee:set-attributes"]),
-                        ),
-                        (
-                            "set-payload".into(),
-                            Rule {
-                                allows_text: true,
-                                ..rule(Role::Child, &[], &["resource"], &[])
-                            },
-                        ),
-                        (
-                            "set-attributes".into(),
-                            Rule {
-                                allows_text: true,
-                                ..rule(Role::Child, &[], &["resource"], &[])
-                            },
-                        ),
-                        (
-                            "variables".into(),
-                            rule(Role::Child, &[], &[], &["ee:set-variable"]),
-                        ),
-                        (
-                            "set-variable".into(),
-                            Rule {
-                                allows_text: true,
-                                ..rule(Role::Child, &["variableName"], &["resource"], &[])
-                            },
-                        ),
-                    ]),
+                    ee_catalog().components.clone(),
                 ),
             ),
         ]),
@@ -1025,6 +999,41 @@ pub(super) fn fetch(name: &str, version: &str) -> Result<()> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn generates_dynamic_evaluate_and_cache_from_the_ee_catalog() {
+        let registry = builtins();
+        let ee = &registry.modules["ee"].components;
+        let evaluate = &ee["dynamic-evaluate"];
+        assert_eq!(evaluate.role, Role::Processor);
+        assert_eq!(evaluate.required, ["expression"]);
+        assert!(evaluate.children_by_element["ee:parameters"].allows_text);
+        assert_eq!(ee["cache"].role, Role::Processor);
+
+        let mut app: super::super::App = serde_yaml::from_str(r##"
+name: demo
+group: com.example
+version: 1.0.0
+flows:
+  - name: demo
+    steps:
+      - ee:dynamic-evaluate:
+          expression: '#[vars.script]'
+        children:
+          - ee:parameters: {}
+            text: '#[{message: payload}]'
+      - ee:cache:
+          steps:
+            - logger: { message: cached }
+"##).unwrap();
+        super::super::lint::check(&mut app, &registry, None).unwrap();
+        let files = super::super::render_application(&app, &registry, Map::new()).unwrap();
+        let xml = std::str::from_utf8(&files["src/main/mule/application.xml"]).unwrap();
+        assert!(xml.contains("<ee:dynamic-evaluate expression=\"#[vars.script]\">"));
+        assert!(xml.contains("<ee:parameters>#[{message: payload}]</ee:parameters>"));
+        assert!(xml.contains("<ee:cache>\n"));
+        assert!(xml.contains("<logger message=\"cached\""));
+    }
 
     #[test]
     fn secure_configuration_properties_selects_the_crafted_java_loader() {
