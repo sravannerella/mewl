@@ -31,7 +31,7 @@ struct Connector {
 }
 
 enum Loader {
-    Java { class: String, version: String },
+    Java { class: String, version: String, crafted: bool },
     Embedded { model: Vec<u8>, schema: Vec<u8> },
     Unsupported(String),
 }
@@ -616,10 +616,19 @@ pub(super) fn resolve_reference(reference: &str) -> Result<Option<super::Declare
         "object-store" => ("org.mule.connectors", "mule-objectstore-connector"),
         "http" => ("org.mule.connectors", "mule-http-connector"),
         "apikit" => ("org.mule.modules", "mule-apikit-module"),
+        "secure-properties" => ("com.mulesoft.modules", "mule-secure-configuration-property-module"),
         _ => return Ok(None),
     };
     super::DeclaredDependency::try_from(super::DependencyInput::Coordinate(format!("{group}:{artifact}:{version}")))
         .map(Some).map_err(anyhow::Error::msg)
+}
+
+fn requires_connector_model(group: &str, artifact: &str) -> bool {
+    matches!(
+        (group, artifact),
+        ("org.mule.modules", "mule-apikit-module")
+            | ("com.mulesoft.modules", "mule-secure-configuration-property-module")
+    )
 }
 
 pub(super) fn missing_dependencies(app: &super::App) -> Result<Vec<usize>> {
@@ -639,13 +648,14 @@ pub(super) fn missing_dependencies(app: &super::App) -> Result<Vec<usize>> {
             params![dependency.group, dependency.artifact, dependency.version, dependency.classifier.as_deref().unwrap_or("")],
             |row| row.get::<_, bool>(0),
         )?;
-        let api_model_missing = dependency.artifact == "mule-apikit-module" && dependency.group == "org.mule.modules"
+        let connector_model_missing = dependency.classifier.as_deref() == Some("mule-plugin")
+            && requires_connector_model(&dependency.group, &dependency.artifact)
             && !db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM models WHERE format=?1 AND group_id=?2 AND artifact=?3 AND version=?4)",
                 params![MODEL_FORMAT, dependency.group, dependency.artifact, dependency.version],
                 |row| row.get::<_, bool>(0),
             )?;
-        if !found || api_model_missing {
+        if !found || connector_model_missing {
             missing.push(index);
         }
     }
@@ -782,7 +792,9 @@ fn connector(root: &Path, path: &Path) -> Result<Option<Connector>> {
             }))?,
             schema: schema.clone(),
         }
-    } else if loader["id"] == "java" {
+    } else if loader["id"] == "java"
+        || (loader["id"] == "crafted" && requires_connector_model(&key.group, &key.artifact))
+    {
         let class = loader["attributes"]["type"]
             .as_str()
             .context("Java extension type missing")?;
@@ -800,6 +812,7 @@ fn connector(root: &Path, path: &Path) -> Result<Option<Connector>> {
         Loader::Java {
             class: class.into(),
             version: version.into(),
+            crafted: loader["id"] == "crafted",
         }
     } else {
         Loader::Unsupported(loader["id"].as_str().unwrap_or("missing").into())
@@ -863,10 +876,10 @@ pub(super) fn cache_dependencies(
     let mut java_count = 0;
     let mut need_java = false;
     for connector in &connectors {
-        if let Loader::Java { class, version } = &connector.entry {
+        if let Loader::Java { class, version, crafted } = &connector.entry {
             java_indexes.push(Some(java_count));
             java_count += 1;
-            descriptors.push_str(&format!("{class}\t{version}\n"));
+            descriptors.push_str(&format!("{class}\t{version}\t{}\n", if *crafted { "crafted" } else { "java" }));
             need_java |= cached(&db, &connector.key)?.is_none();
         } else {
             java_indexes.push(None);
@@ -1006,4 +1019,33 @@ pub(super) fn fetch(name: &str, version: &str) -> Result<()> {
     println!("Model database: {}", home.join("models.sqlite3").display());
     println!("Review cached models with mewl model");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn secure_configuration_properties_selects_the_crafted_java_loader() {
+        let temp = tempfile::tempdir().unwrap();
+        let group = "com.mulesoft.modules";
+        let artifact = "mule-secure-configuration-property-module";
+        let version = "1.3.1";
+        let root = temp.path();
+        let path = root.join("com/mulesoft/modules").join(artifact).join(version)
+            .join(format!("{artifact}-{version}-mule-plugin.jar"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut jar = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        jar.start_file(DESCRIPTOR, zip::write::SimpleFileOptions::default()).unwrap();
+        jar.write_all(br#"{"extensionModelLoaderDescriptor":{"id":"crafted","attributes":{"type":"example.SecureDelegate"}}}"#)
+            .unwrap();
+        jar.finish().unwrap();
+
+        let selected = connector(root, &path).unwrap().unwrap();
+        assert_eq!(selected.key.group, group);
+        assert!(requires_connector_model(group, artifact));
+        assert!(matches!(selected.entry, Loader::Java { crafted: true, ref class, ref version }
+            if class == "example.SecureDelegate" && version == "1.3.1"));
+    }
 }

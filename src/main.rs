@@ -581,11 +581,38 @@ struct ConfigFile {
     components: Vec<Node>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(untagged)]
 enum Configs {
     Grouped(ConfigFile),
     Legacy(Vec<Node>),
+}
+
+impl<'de> Deserialize<'de> for Configs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{value::{MapAccessDeserializer, SeqAccessDeserializer}, MapAccess, SeqAccess, Visitor};
+        use std::fmt;
+
+        struct ConfigsVisitor;
+
+        impl<'de> Visitor<'de> for ConfigsVisitor {
+            type Value = Configs;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a configs mapping with a components list, or a list of configuration components")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Configs, A::Error> {
+                ConfigFile::deserialize(MapAccessDeserializer::new(map)).map(Configs::Grouped)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Configs, A::Error> {
+                Vec::<Node>::deserialize(SeqAccessDeserializer::new(seq)).map(Configs::Legacy)
+            }
+        }
+
+        deserializer.deserialize_any(ConfigsVisitor)
+    }
 }
 
 impl Default for Configs {
@@ -797,7 +824,7 @@ impl Node {
     fn file_resource(&self) -> Option<(&str, &str)> {
         let key = if self.component.starts_with("ee:") {
             "resource"
-        } else if matches!(self.component.as_str(), "core:configuration-properties" | "configuration-properties") {
+        } else if matches!(self.component.as_str(), "core:configuration-properties" | "configuration-properties" | "secure-properties:config") {
             "file"
         } else if self.component == "apikit:config" {
             if self.attrs.contains_key("api") { "api" } else { "raml" }

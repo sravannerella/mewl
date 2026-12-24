@@ -31,7 +31,7 @@ Mule Core components support short names such as `logger` and `flow-ref`. Use qu
 
 Use the component name as the key and its parameters as the value. Write `logger: {}` for a component without parameters. Optional metadata such as `description` sits beside the component key.
 
-Transform accepts DataWeave paths relative to `resources/`, a scalar such as `httpStatus: 500`, or an inline expression such as `payload: "#[payload.name]"`. Use `{ text: ... }` for a full inline DataWeave script and `{ resource: ... }` when a file path doesn’t end in `.dwl`.
+Put each Transform output in a separate `.dwl` resource. Reference paths relative to `resources/` or `src/main/resources/`. Use `{ resource: ... }` when a file path does not end in `.dwl`.
 
 ```yaml
 - transform:
@@ -39,7 +39,7 @@ Transform accepts DataWeave paths relative to `resources/`, a scalar such as `ht
     attributes: dw/attributes.dwl
     variables:
       orderId: dw/order-id.dwl
-      httpStatus: 500
+      httpStatus: dw/http-status.dwl
 - choice:
     when:
       - expression: "#[payload != null]"
@@ -64,3 +64,21 @@ Add API Autodiscovery under `configs.components` when deploying a managed API. S
 A flow can omit `source`. Use `kind: subflow` for a Mule subflow. Add an optional `description` to a flow, component, or error handler to emit `doc:description`.
 
 Put resource files under `resources/` and reference them directly from components. For example, `resource: dw/health-check.dwl` copies `resources/dw/health-check.dwl` to `src/main/resources/dw/health-check.dwl` on generation. Mewl adds missing references such as `${test.path}` as nested blank keys in `config/common.yaml` on generation or when you save a Mewl file in VS Code. Existing values are preserved. To use another property file, declare `configuration-properties` under `configs.components` and set `file`.
+
+## Secure Configuration Properties
+
+Declare the exact Secure Configuration Properties module version in `dependencies` or the project's `pom.xml`, then run `mewl install` to load metadata from that version's connector JAR. In VS Code, **Install connector models** on an unresolved dependency runs the same installation. A declared dependency identifies the module version. Installation supplies its configuration and child component model.
+
+```yaml
+dependencies:
+  - com.mulesoft.modules:mule-secure-configuration-property-module:1.3.1
+configs:
+  fileName: global.xml
+  components:
+    - secure-properties:config:
+        name: Secrets
+        file: config/secure.yaml
+        key: "${mule.key}"
+```
+
+Supply `mule.key` through the deployment secret configuration. Package the encrypted property resource at the declared path under `src/main/resources/` or `resources/`, and refer to its keys with `${secure::sf.password}`. Match the module's encryption settings to the encrypted file. Use `mewl model --component secure-properties:config --child secure-properties:encrypt --parameters` to inspect options for the installed model.

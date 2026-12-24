@@ -189,5 +189,14 @@ fn multi_probe_sample_uses_bounded_read_only_routes_with_fallback() {
         .find(|child| child.component == "ee:variables")
         .unwrap()
         .children[0];
-    assert!(status.text.as_ref().unwrap().ends_with("503"));
+    assert_eq!(status.attrs["resource"], "dw/health-down-status.dwl");
+    assert!(include_str!("../../sample/multi-probe/resources/dw/health-down-status.dwl").trim_end().ends_with("503"));
+    for script in [
+        include_str!("../../sample/resources/dw/health-check.dwl"),
+        include_str!("../../sample/apikit/resources/dw/health-check.dwl"),
+        include_str!("../../sample/multi-probe/resources/dw/probe-health.dwl"),
+        include_str!("../../sample/multi-probe/resources/dw/health-down.dwl"),
+    ] {
+        assert!(script.contains("timestamp: now()"));
+    }
 }

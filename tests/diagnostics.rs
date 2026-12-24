@@ -69,3 +69,32 @@ fn live_buffer_reports_independent_registry_errors_with_paths() {
         );
     }
 }
+
+#[test]
+fn grouped_configs_preserve_the_nested_component_error() {
+    let project = tempfile::tempdir().unwrap();
+    let input = project.path().join("application.mewl");
+    let source = r#"name: example
+group: com.example
+version: "1.0.0"
+configs:
+  components:
+    - secure-properties:config: { name: Secrets, file: config/secure.yaml, key: "${mule.key}" }
+      children:
+        - secure-properties:encrypt:
+            algorithm: [AES]
+"#;
+    std::fs::write(&input, source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_mewl"))
+        .args(["validate", "--json"])
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    let message = diagnostic["message"].as_str().unwrap();
+    assert!(message.contains("configs.components[0].children[0]"), "{diagnostic}");
+    assert!(message.contains("Attribute algorithm"), "{diagnostic}");
+    assert!(diagnostic["line"].as_u64().unwrap() >= 8, "{diagnostic}");
+}

@@ -53,7 +53,21 @@ fn collect(value: &Value, keys: &mut BTreeSet<String>) {
             }
         }
         Value::Sequence(items) => items.iter().for_each(|value| collect(value, keys)),
-        Value::Mapping(items) => items.values().for_each(|value| collect(value, keys)),
+        Value::Mapping(items) => {
+            for (name, value) in items {
+                if name.as_str() == Some("secure-properties:config") {
+                    if let Some(parameters) = value.as_mapping() {
+                        for (parameter, value) in parameters {
+                            if parameter.as_str() != Some("key") {
+                                collect(value, keys);
+                            }
+                        }
+                        continue;
+                    }
+                }
+                collect(value, keys);
+            }
+        }
         _ => {}
     }
 }
@@ -142,4 +156,28 @@ pub(super) fn attach(input: &Path, app: &mut App) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secure_property_values_and_encryption_keys_stay_out_of_common_yaml() {
+        let fixture: Value = serde_yaml::from_str(r#"
+configs:
+  components:
+    - secure-properties:config:
+        file: "config/${secure.file}"
+        key: "${deployment.encryptionKey}"
+    - salesforce:sfdc-config: {}
+      children:
+        - salesforce:basic-connection:
+            username: "${sf.username}"
+            password: "${secure::sf.password}"
+"#).unwrap();
+        let mut keys = BTreeSet::new();
+        collect(&fixture, &mut keys);
+        assert_eq!(keys, BTreeSet::from(["secure.file".into(), "sf.username".into()]));
+    }
 }

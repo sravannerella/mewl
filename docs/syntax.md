@@ -116,14 +116,14 @@ source:
 
 ## transform
 
-Transform fields accept a DataWeave path relative to `resources/`, scalar literals, expressions written as `"#[...]"`, or a complete script in a `{ text: ... }` mapping. Use `{ resource: ... }` for a file without a `.dwl` extension.
+Author each Transform output in a separate `.dwl` file and reference it by its resource path. Use `{ resource: ... }` for a file without a `.dwl` extension. Mewl preserves inline forms when importing existing Mule XML.
 
 ```yaml
 - transform:
     payload: dw/response.dwl
     variables:
-      httpStatus: 500
-      customerId: "#[payload.customerId]"
+      httpStatus: dw/http-status.dwl
+      customerId: dw/customer-id.dwl
 ```
 
 
