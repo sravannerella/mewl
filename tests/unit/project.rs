@@ -76,6 +76,35 @@ fn init_embeds_application_rules_and_preserves_existing_agent_guidance() {
 }
 
 #[test]
+fn init_adds_dependencies_and_environment_files_to_an_existing_project() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let source = "name: orders\ngroup: com.example\nversion: '1.0.0'\nfiles:\n  - fileName: global.xml\n    configs:\n      - global-property: { name: app.name, value: orders }\nflows:\n  # Maintain this comment\n  - name: orders\n    steps:\n      - logger: { message: Ready }\n";
+    let config = root.join("src/main/resources/config");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("qa.yaml"), "http:\n  host: qa.example.com\n").unwrap();
+    fs::write(root.join("orders.mewl"), source).unwrap();
+    fs::write(root.join("pom.xml"), "<project/>").unwrap();
+    let dependencies = dependency_arguments(["com.mulesoft.modules:mule-secure-configuration-property-module:1.3.1"]).unwrap();
+
+    init(root, None, true, &dependencies, None).unwrap();
+    let first = fs::read_to_string(root.join("orders.mewl")).unwrap();
+    init(root, None, true, &dependencies, None).unwrap();
+    assert_eq!(fs::read_to_string(root.join("orders.mewl")).unwrap(), first);
+    assert!(first.contains("# Maintain this comment"));
+    let app: App = serde_yaml::from_str(&first).unwrap();
+    assert_eq!(app.pinned_dependencies().len(), 1);
+    assert!(app.configs.is_empty());
+    assert_eq!(app.files[0].configs.len(), 5);
+    for name in ["common.yaml", "dev.yaml", "qa.yaml", "prod.yaml", "secure-dev.yaml", "secure-qa.yaml", "secure-prod.yaml"] {
+        assert!(config.join(name).is_file(), "{name}");
+    }
+    assert_eq!(fs::read_to_string(config.join("qa.yaml")).unwrap(), "http:\n  host: qa.example.com\n");
+    assert_eq!(fs::read_to_string(root.join("pom.xml")).unwrap(), "<project/>");
+    assert!(!root.join("src/main/mule").exists());
+}
+
+#[test]
 fn api_starters_keep_health_path_logs_and_contract_in_sync() {
     for (kind, extension) in [(ApiKind::Raml, "raml"), (ApiKind::Oas, "yaml")] {
         for config in [false, true] {

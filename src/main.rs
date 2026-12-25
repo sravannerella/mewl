@@ -61,7 +61,7 @@ enum Command {
         /// Repeat for each project. Format: "NAME[=PATH] with CONNECTOR[,CONNECTOR...]"
         #[arg(long = "project", value_name = "PROJECT")]
         projects: Vec<String>,
-        /// Include starter configuration files in new projects.
+        /// Add configuration files for dev, qa, and prod to a starter or existing project.
         #[arg(long)]
         with_config: bool,
         /// Append connector nicknames or pinned coordinates.
@@ -797,6 +797,12 @@ fn safe_resource_name(name: &str) -> Result<()> {
 }
 
 fn local_resource(base: &Path, name: &str) -> Result<Vec<u8>> {
+    find_local_resource(base, name)?.with_context(|| format!(
+        "Resource {name} was not found in resources/ or the Maven project's src/main/resources/"
+    ))
+}
+
+fn find_local_resource(base: &Path, name: &str) -> Result<Option<Vec<u8>>> {
     safe_resource_name(name)?;
     let rel = Path::new(name);
     let maven_resources = base
@@ -816,16 +822,29 @@ fn local_resource(base: &Path, name: &str) -> Result<Vec<u8>> {
             file.starts_with(root.canonicalize()?),
             "Resource escaped root: {name}"
         );
-        return fs::read(file).with_context(|| format!("Cannot read resource {name}"));
+        return fs::read(file).map(Some).with_context(|| format!("Cannot read resource {name}"));
     }
-    bail!("Resource {name} was not found in resources/ or the Maven project's src/main/resources/")
+    Ok(None)
 }
 impl Node {
+    fn is_regular_properties(&self) -> bool {
+        matches!(self.component.as_str(), "core:configuration-properties" | "configuration-properties")
+    }
+
+    fn is_secure_properties(&self) -> bool {
+        matches!(self.component.as_str(), "secure-properties:config" | "ee:secure-configuration-properties")
+    }
+
+    fn property_file(&self) -> Option<&str> {
+        (self.is_regular_properties() || self.is_secure_properties())
+            .then(|| self.attrs.get("file").map(String::as_str)).flatten()
+    }
+
     fn file_resource(&self) -> Option<(&str, &str)> {
-        let key = if self.component.starts_with("ee:") {
-            "resource"
-        } else if matches!(self.component.as_str(), "core:configuration-properties" | "configuration-properties" | "secure-properties:config") {
+        let key = if self.is_regular_properties() || self.is_secure_properties() {
             "file"
+        } else if self.component.starts_with("ee:") {
+            "resource"
         } else if self.component == "apikit:config" {
             if self.attrs.contains_key("api") { "api" } else { "raml" }
         } else {
@@ -922,6 +941,7 @@ fn compile_validated(a: &App, r: &Registry, base: &Path) -> Result<Map<Vec<u8>>>
             entry.insert(local_resource(base, resource)?);
         }
     }
+    properties::copy_environment_files(a, base, None, &mut files)?;
     render_application(a, r, files)
 }
 
@@ -1368,6 +1388,7 @@ fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> 
                     resources.insert(output, local_resource(input_base(input), name)?);
                 }
             }
+            properties::copy_environment_files(&app, input_base(input), Some(&project), &mut resources)?;
             project::write_into(&project, resources)?;
             let updated = project::update_xml(&project, files)?;
             if original_pom != updated_pom {

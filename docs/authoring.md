@@ -65,6 +65,14 @@ A flow can omit `source`. Use `kind: subflow` for a Mule subflow. Add an optiona
 
 Put resource files under `resources/` and reference them directly from components. For example, `resource: dw/health-check.dwl` copies `resources/dw/health-check.dwl` to `src/main/resources/dw/health-check.dwl` on generation. Mewl adds missing references such as `${test.path}` as nested blank keys in `config/common.yaml` on generation or when you save a Mewl file in VS Code. Existing values are preserved. To use another property file, declare `configuration-properties` under `configs.components` and set `file`.
 
+## Environment configuration
+
+Run `mewl . --with-config` to create `config/common.yaml` for shared settings and `config/dev.yaml`, `config/qa.yaml`, and `config/prod.yaml` for environment-specific values. A starter puts these under `resources/`. An existing Maven project uses `src/main/resources/`. Existing configuration declarations and resource values are preserved.
+
+If you declare the Secure Configuration Properties module, `--with-config` also adds `config/secure-dev.yaml`, `config/secure-qa.yaml`, and `config/secure-prod.yaml` as empty YAML files. For example, run `mewl . --with-config --with-deps secure-properties:1.3.1` to add both kinds of files. Run `mewl install` to resolve the module before generating.
+
+The generated Mule configuration uses `${mule.env}` in the file paths and defaults to `dev` for newly configured projects. Set `mule.env` to `qa` or `prod` in the deployment properties, or start a local runtime with `-Dmule.env=qa`. Keep environment-specific keys in the selected environment file and shared keys in `common.yaml`. Property sync leaves keys already present in environment files there. Supply `mule.key` through deployment secret settings and add encrypted values to the secure files.
+
 ## Secure Configuration Properties
 
 Declare the exact Secure Configuration Properties module version in `dependencies` or the project's `pom.xml`, then run `mewl install` to load metadata from that version's connector JAR. In VS Code, **Install connector models** on an unresolved dependency runs the same installation. A declared dependency identifies the module version. Installation supplies its configuration and child component model.

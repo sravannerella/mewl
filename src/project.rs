@@ -541,11 +541,109 @@ pub(super) fn import_registry(project: &Path) -> Result<Registry> {
     super::models::resolved_registry(keys)
 }
 
+fn stage_config_file(project: Option<&Path>, files: &mut Map<Vec<u8>>, name: &str, contents: &[u8]) -> Result<()> {
+    let source = format!("resources/{name}");
+    let maven = format!("src/main/resources/{name}");
+    if let Some(project) = project {
+        for path in [&maven, &source] {
+            match fs::symlink_metadata(output_path(project, path)?) {
+                Ok(metadata) if metadata.is_file() => return Ok(()),
+                Ok(_) => bail!("Expected a regular configuration file at {}", project.join(path).display()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    let name = if project.is_some_and(|root| root.join("pom.xml").is_file()) { maven } else { source };
+    files.entry(name).or_insert_with(|| contents.to_vec());
+    Ok(())
+}
+
+fn add_environment_config(app: &mut App, project: Option<&Path>, files: &mut Map<Vec<u8>>, common: &[u8]) -> Result<()> {
+    use super::properties::{ENV_FILE, ENV_SELECTOR, ENVIRONMENTS, SECURE_ARTIFACT, SECURE_ENV_FILE, SECURE_GROUP};
+
+    let regular = app.configuration_nodes().filter(|node| node.is_regular_properties())
+        .filter_map(|node| node.property_file()).collect::<Vec<_>>();
+    let add_common = regular.is_empty();
+    let common_managed = add_common || regular.contains(&"config/common.yaml");
+    let add_env = !regular.iter().any(|file| file.contains("${") || file.starts_with("#["));
+    let env_managed = add_env || regular.contains(&ENV_FILE);
+    let secure_configs = app.configuration_nodes().filter(|node| node.is_secure_properties()).collect::<Vec<_>>();
+    let add_secure = secure_configs.is_empty() && app.dependencies.iter().try_fold(false, |found, reference| -> Result<bool> {
+        let secure = |dep: &super::DeclaredDependency| dep.group == SECURE_GROUP && dep.artifact == SECURE_ARTIFACT
+            && dep.classifier.as_deref() == Some("mule-plugin");
+        Ok(found || match reference {
+            super::DependencyReference::Pinned(dep) => secure(dep),
+            super::DependencyReference::Nickname(name) => super::models::resolve_reference(name)?.as_ref().is_some_and(secure),
+        })
+    })?;
+    let secure_managed = add_secure || secure_configs.iter().any(|node| node.property_file() == Some(SECURE_ENV_FILE));
+    let add_selector = (add_env || add_secure) && !app.configuration_nodes().any(|node| {
+        matches!(node.component.as_str(), "global-property" | "core:global-property")
+            && node.attrs.get("name").is_some_and(|name| name == "mule.env")
+    });
+
+    if common_managed {
+        stage_config_file(project, files, "config/common.yaml", common)?;
+    }
+    for environment in ENVIRONMENTS {
+        if env_managed {
+            stage_config_file(project, files, &ENV_FILE.replace(ENV_SELECTOR, environment), b"{}\n")?;
+        }
+        if secure_managed {
+            stage_config_file(project, files, &SECURE_ENV_FILE.replace(ENV_SELECTOR, environment), b"{}\n")?;
+        }
+    }
+    let mut additions = Vec::new();
+    for (needed, yaml) in [
+        (add_selector, "global-property: { name: mule.env, value: dev }"),
+        (add_env, "configuration-properties: { file: 'config/${mule.env}.yaml' }"),
+        (add_common, "configuration-properties: { file: config/common.yaml }"),
+        (add_secure, "secure-properties:config: { name: EnvironmentSecrets, file: 'config/secure-${mule.env}.yaml', key: '${mule.key}' }"),
+    ] {
+        if needed {
+            additions.push(serde_yaml::from_str(yaml)?);
+        }
+    }
+    if additions.is_empty() {
+        return Ok(());
+    }
+    let config_file = match &app.configs {
+        super::Configs::Grouped(configs) => configs.name.as_deref().unwrap_or("global.xml"),
+        super::Configs::Legacy(_) => "global.xml",
+    };
+    if let Some(file) = app.files.iter_mut().find(|file| file.name.eq_ignore_ascii_case(config_file)) {
+        file.configs.extend(additions);
+    } else if let Some(project) = project.filter(|root| root.join("src/main/mule").join(config_file).exists()) {
+        if app.configs.components().iter().any(|node| app.configs.file_name(node).eq_ignore_ascii_case(config_file)) {
+            config_components_mut(&mut app.configs).extend(additions);
+        } else {
+            // Keep an XML file that is outside the document's managed paths intact.
+            let name = std::iter::once("mewl-config.xml".to_owned())
+                .chain((2..).map(|index| format!("mewl-config-{index}.xml")))
+                .find(|name| !project.join("src/main/mule").join(name).exists()
+                    && !app.files.iter().any(|file| file.name.eq_ignore_ascii_case(name))
+                    && !app.configs.components().iter().any(|node| app.configs.file_name(node).eq_ignore_ascii_case(name)))
+                .context("No available configuration XML path")?;
+            app.files.push(super::FlowFile { name, configs: additions, flows: Vec::new() });
+        }
+    } else {
+        config_components_mut(&mut app.configs).extend(additions);
+    }
+    Ok(())
+}
+
+fn config_components_mut(configs: &mut super::Configs) -> &mut Vec<super::Node> {
+    match configs {
+        super::Configs::Grouped(configs) => &mut configs.components,
+        super::Configs::Legacy(configs) => configs,
+    }
+}
+
 pub(super) fn add_starter_config(app: &mut App, files: &mut Map<Vec<u8>>) -> Result<()> {
     let super::Configs::Grouped(configs) = &mut app.configs else {
         bail!("Expected grouped starter configuration");
     };
-    configs.components.insert(0, serde_yaml::from_str("configuration-properties: { file: config/common.yaml }")?);
     let mut http = false;
     for config in &mut configs.components {
         for child in &mut config.children {
@@ -566,10 +664,9 @@ pub(super) fn add_starter_config(app: &mut App, files: &mut Map<Vec<u8>>) -> Res
     let common = if http {
         "http:\n  host: localhost\n  port: \"8081\"\n  path: /api/v1/health\n"
     } else {
-        "application:\n  environment: local\n"
+        "{}\n"
     };
-    files.insert("resources/config/common.yaml".into(), common.as_bytes().to_vec());
-    Ok(())
+    add_environment_config(app, None, files, common.as_bytes())
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -616,30 +713,39 @@ pub(super) fn merge_dependencies(app: &mut App, dependencies: &[super::Dependenc
     Ok(())
 }
 
-pub(super) fn add_dependencies(input: &Path, dependencies: &[super::DependencyReference]) -> Result<()> {
-    let mut app: App = load(input)?;
-    let previous = serde_yaml::to_value(&app.dependencies)?;
-    merge_dependencies(&mut app, dependencies)?;
-    if serde_yaml::to_value(&app.dependencies)? == previous {
-        return Ok(());
-    }
-    // Keep the existing application text outside the dependency block.
+fn edit_application(input: &Path, dependencies: &[super::DependencyReference], with_config: bool, files: &mut Map<Vec<u8>>) -> Result<Option<String>> {
     let source = fs::read_to_string(input)?;
-    let replacement = serde_yaml::to_string(&Map::from([("dependencies".to_owned(), &app.dependencies)]))?;
-    let mut document: serde_yaml::Value = serde_yaml::from_str(&source)?;
-    let output = super::properties::replace_root_field(&source, "dependencies", &replacement);
-    let output = if serde_yaml::from_str::<App>(&output).is_ok_and(|updated| {
-        serde_yaml::to_value(&updated.dependencies).ok() == serde_yaml::to_value(&app.dependencies).ok()
-    }) {
-        output
-    } else {
-        document["dependencies"] = serde_yaml::to_value(&app.dependencies)?;
-        serde_yaml::to_string(&document)?
-    };
-    if source != output {
-        replace_file(input, output.as_bytes())?;
+    let mut app: App = serde_yaml::from_str(&source).with_context(|| format!("Read {}", input.display()))?;
+    let before = serde_yaml::to_value(&app)?;
+    merge_dependencies(&mut app, dependencies)?;
+    if with_config {
+        add_environment_config(&mut app, Some(super::input_base(input)), files, b"{}\n")?;
     }
-    println!("Updated dependencies in {}", input.display());
+    let after = serde_yaml::to_value(&app)?;
+    if before == after {
+        return Ok(None);
+    }
+    let mut output = source.clone();
+    let fields = ["dependencies", "configs", "files"];
+    for field in fields.into_iter().filter(|field| before.get(field) != after.get(field)) {
+        let replacement = serde_yaml::to_string(&Map::from([(field.to_owned(), &after[field])]))?;
+        output = super::properties::replace_root_field(&output, field, &replacement);
+    }
+    if !serde_yaml::from_str::<App>(&output).is_ok_and(|app| serde_yaml::to_value(app).is_ok_and(|value| value == after)) {
+        let mut document: serde_yaml::Value = serde_yaml::from_str(&source)?;
+        for field in fields.into_iter().filter(|field| before.get(field) != after.get(field)) {
+            document[field] = after[field].clone();
+        }
+        output = serde_yaml::to_string(&document)?;
+    }
+    Ok(Some(output))
+}
+
+pub(super) fn add_dependencies(input: &Path, dependencies: &[super::DependencyReference]) -> Result<()> {
+    if let Some(output) = edit_application(input, dependencies, false, &mut Map::new())? {
+        replace_file(input, output.as_bytes())?;
+        println!("Updated dependencies in {}", input.display());
+    }
     Ok(())
 }
 
@@ -740,26 +846,26 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
     if let Some(existing) = super::first_document(&project)? {
         let path = project.join(&existing);
         let extension = existing.extension().and_then(|ext| ext.to_str());
-        if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("mewl")) {
+        let mewl = extension.is_some_and(|ext| ext.eq_ignore_ascii_case("mewl"));
+        if mewl || super::load::<App>(&path).is_ok() {
             ensure!(api.is_none(), "--with-api requires a new starter project");
-            if !dependencies.is_empty() {
-                add_dependencies(&path, dependencies)?;
-            }
             let mut files = Map::new();
+            let update = if with_config || !dependencies.is_empty() {
+                edit_application(&path, dependencies, with_config, &mut files)?
+            } else {
+                None
+            };
             add_agent_guides(&project, &mut files)?;
             write_into(&project, files)?;
-            println!("Using existing {}", existing.display());
-            return Ok(());
-        }
-        if super::load::<App>(&project.join(&existing)).is_ok() {
-            ensure!(api.is_none(), "--with-api requires a new starter project");
-            if !dependencies.is_empty() {
-                add_dependencies(&path, dependencies)?;
+            if let Some(output) = update {
+                replace_file(&path, output.as_bytes())?;
+                println!("Updated {}", existing.display());
+            } else {
+                println!("Using existing {}", existing.display());
             }
-            let mut files = Map::new();
-            add_agent_guides(&project, &mut files)?;
-            write_into(&project, files)?;
-            println!("Using existing {}. Rename it to .mewl to enable the Mewl editor.", existing.display());
+            if !mewl {
+                println!("Rename it to .mewl to enable the Mewl editor.");
+            }
             return Ok(());
         }
     }
@@ -781,7 +887,11 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
         super::xml_name(&app.name).context("Invalid Maven artifactId for the .mewl filename")?;
         merge_dependencies(&mut app, dependencies)?;
         let filename = format!("{}.mewl", app.name);
-        let mut output = Map::from([(filename.clone(), serde_yaml::to_string(&app)?.into_bytes())]);
+        let mut output = Map::new();
+        if with_config {
+            add_environment_config(&mut app, Some(&project), &mut output, b"{}\n")?;
+        }
+        output.insert(filename.clone(), serde_yaml::to_string(&app)?.into_bytes());
         add_agent_guides(&project, &mut output)?;
         write_into(&project, output)?;
         println!("Created {filename}");

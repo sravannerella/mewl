@@ -27,13 +27,14 @@ mewl validate order-api.mewl --json
 mewl generate order-api.mewl
 ```
 
-The starter serves `GET /api/v1/health` on port 8081. Add `--with-config` at initialization to put the HTTP settings in `resources/config/common.yaml`. Add `--with-api RAML` or `--with-api OAS` to scaffold a contract and APIKit router for the same endpoint.
+The starter serves `GET /api/v1/health` on port 8081. Add `--with-config` for shared settings in `common.yaml` and separate files for dev, QA, and prod. Add `--with-api RAML` or `--with-api OAS` to scaffold a contract and APIKit router for the same endpoint. [Environment configuration](docs/authoring.md#environment-configuration)
 
 ## Common commands
 
 | Goal | Command |
 | --- | --- |
 | Import an existing Mule project | `mewl .` |
+| Add environment configuration and a dependency to an existing project | `mewl . --with-config --with-deps secure-properties:1.3.1` |
 | Add a connector dependency | `mewl add-deps http:1.10.3 order-api.mewl` |
 | Download declared dependencies and cache their models | `mewl install order-api.mewl` |
 | Find components in the cached models | `mewl model --file order-api.mewl --module http --search listener` |
