@@ -12,6 +12,7 @@ use std::{
 mod api_check;
 mod authoring;
 mod batch;
+mod exchange;
 mod import;
 mod lint;
 mod models;
@@ -39,6 +40,21 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Discover Mule 4 connectors and modules in public Anypoint Exchange.
+    #[command(after_help = "Examples:\n  mewl search salesforce\n  mewl search amazon s3 --limit 5 --json")]
+    Search {
+        /// Search by product, connector name, or Maven artifact ID. Omit to browse.
+        query: Vec<String>,
+        /// Maximum Exchange assets to look up on this page.
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..=100))]
+        limit: u32,
+        /// Skip this many Exchange assets to browse another page.
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(i32).range(0..))]
+        offset: i32,
+        /// Print the connector results as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Check an API contract against pinned Exchange governance rules.
     #[command(after_help = "Example: mewl check --file api-checks.yaml --json")]
     Check {
@@ -1461,6 +1477,7 @@ fn install(input: &Path, stdin: bool) -> Result<()> {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::Search { query, limit, offset, json } => exchange::search(&query.join(" "), limit, offset, json),
         Command::Check { file, spec, json } => match api_check::run(&file, spec.as_deref(), json) {
             Ok(false) => Ok(()),
             Ok(true) => std::process::exit(1),

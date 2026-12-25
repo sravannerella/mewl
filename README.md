@@ -33,6 +33,7 @@ The starter serves `GET /api/v1/health` on port 8081. Add `--with-config` for sh
 
 | Goal | Command |
 | --- | --- |
+| Find Mule 4 connectors and Maven coordinates in public Anypoint Exchange | `mewl search amazon s3` |
 | Import an existing Mule project | `mewl .` |
 | Add environment configuration and a dependency to an existing project | `mewl . --with-config --with-deps secure-properties:1.3.1` |
 | Add a connector dependency | `mewl add-deps http:1.10.3 order-api.mewl` |

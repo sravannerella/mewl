@@ -4,6 +4,8 @@ These examples use `order-api.mewl`. Substitute the real project file and connec
 
 ## Inspect a connector before authoring
 
+To discover a connector, run `mewl search amazon s3 --json`. Choose a compatible pinned coordinate from Exchange and add it to `dependencies`. A project that already uses the connector should keep its pinned version unless the task calls for an upgrade.
+
 ```sh
 mewl install order-api.mewl
 mewl model --file order-api.mewl --module http --search listener
