@@ -2,6 +2,8 @@
 
 Use a project-named `.mewl` file when creating a Mule application or changing flows managed by Mewl. Mewl reads YAML and generates Mule XML. For an existing project, run `mewl .` in the directory with the POM and Mule XML to import supported flows. Treat the generated XML as output for the files listed in the Mewl document.
 
+Use the [Mewl skill](skills/mewl/SKILL.md) for the portable authoring workflow. See [agent setup](skills/README.md) to install it in another project.
+
 ## Write flows
 
 - Declare connectors with a pinned `group:artifact:version` or a saved nickname. Use `nickname:version` to choose an exact version. Reuse the versions from an existing project's POM.

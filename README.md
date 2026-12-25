@@ -6,7 +6,7 @@
 
 Write Mule flows in YAML, validate them against connector models, and generate Mule XML with the CLI. The VS Code extension adds completions, diagnostics, and browsable connector documentation.
 
-[CLI reference](docs/cli.md) · [Syntax guide](docs/syntax.md) · [Sample projects](sample/README.md) · [VS Code setup](vscode/README.md) · [Agent guidance](AGENTS.md)
+[CLI reference](docs/cli.md) · [Syntax guide](docs/syntax.md) · [Sample projects](sample/README.md) · [VS Code setup](vscode/README.md) · [Agent skill](skills/README.md) · [Agent guidance](AGENTS.md)
 
 ## Quick start
 
