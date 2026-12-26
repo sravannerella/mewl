@@ -35,7 +35,7 @@
   },
   "processorScopes": [
     "core:when", "core:otherwise", "core:route", "core:on-error-continue", "core:on-error-propagate",
-    "batch:step", "batch:on-complete", "batch:aggregator"
+    "batch:step", "batch:on-complete", "batch:aggregator", "ee:cache"
   ],
   "components": {
     "ee:transform": {
@@ -44,6 +44,11 @@
         "payload": { "type": "Scalar or Object", "format": "dataweave", "description": "A DataWeave file, inline expression, scalar value, or an object with inline text for the new payload." },
         "attributes": { "type": "Scalar or Object", "format": "dataweave", "description": "A DataWeave file, inline expression, scalar value, or an object with inline text for the new message attributes." },
         "variables": { "type": "Object", "format": "dataweave-map", "description": "Maps each variable name to a DataWeave file, inline expression, or scalar value." }
+      }
+    },
+    "ee:cache": {
+      "properties": {
+        "steps": { "type": "Array", "format": "steps", "description": "Processors executed when a result is not in the cache." }
       }
     },
     "http:listener-config": {

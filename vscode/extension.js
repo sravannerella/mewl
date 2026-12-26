@@ -30,10 +30,12 @@ function formatDocument(document, _options, token) {
 }
 
 function cli(document, args, source, callback, timeout = 10000) {
-  const folder = vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath;
-  const executable = vscode.workspace.getConfiguration("mewl", document.uri).get("executable", "mewl");
+  const folder = document
+    ? vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath ?? path.dirname(document.fileName)
+    : vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  const executable = vscode.workspace.getConfiguration("mewl", document?.uri).get("executable", "mewl");
   const child = execFile(executable, args, {
-    cwd: folder ?? path.dirname(document.fileName), timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
+    cwd: folder, timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
   }, callback);
   child.stdin.on("error", () => {});
   child.stdin.end(source);
@@ -54,29 +56,47 @@ function projectFor(file) {
   }
 }
 
+const modelCache = new Map();
+
 function readModel(document, token) {
   const project = projectFor(document.fileName);
   const dependencies = parseDocument(document.getText()).get("dependencies", true);
   const declared = Array.isArray(dependencies?.items)
     ? dependencies.items.map(item => item?.toJSON?.()).filter(item => item != null)
     : [];
-  const yaml = declared.length ? JSON.stringify({ dependencies: declared }) : undefined;
-  const args = ["model", ...(project ? ["--project", project] : []), ...(yaml ? ["--stdin"] : [])];
-  return new Promise(resolve => {
-    const child = cli(document, args, yaml, (error, stdout) => {
-      cancellation.dispose();
-      if (error || token.isCancellationRequested) {
-        return resolve(null);
+  const source = JSON.stringify({ dependencies: declared });
+  const executable = vscode.workspace.getConfiguration("mewl", document.uri).get("executable", "mewl");
+  const key = JSON.stringify([project ?? path.dirname(document.fileName), executable, source]);
+  if (!modelCache.has(key)) {
+    const args = ["model", ...(project ? ["--project", project] : []), "--stdin", "--full"];
+    const request = new Promise(resolve => {
+      function complete(error, stdout) {
+        try {
+          const model = error ? null : JSON.parse(stdout);
+          resolve(model?.modules ? model : null);
+        } catch {
+          resolve(null);
+        }
       }
-      try {
-        const model = JSON.parse(stdout);
-        return resolve(model?.modules ? model : null);
-      } catch {
-        return resolve(null);
+      cli(document, args, source, (error, stdout, stderr) => {
+        if (error && /unexpected argument.*--full/.test(stderr)) {
+          cli(document, args.slice(0, -1), source, complete);
+        } else {
+          complete(error, stdout);
+        }
+      });
+    });
+    modelCache.set(key, request);
+    if (modelCache.size > 32) {
+      modelCache.delete(modelCache.keys().next().value);
+    }
+    request.then(model => {
+      if (!model && modelCache.get(key) === request) {
+        modelCache.delete(key);
       }
     });
-    const cancellation = token.onCancellationRequested(() => child.kill());
-  });
+  }
+  return modelCache.get(key).then(model => token.isCancellationRequested ? null : model);
 }
 
 function activate(context) {
@@ -147,6 +167,7 @@ function activate(context) {
   }
 
   function refresh() {
+    modelCache.clear();
     vscode.workspace.textDocuments.forEach(schedule);
   }
 
@@ -179,31 +200,72 @@ function activate(context) {
   }
 
   async function openModel(uri, field) {
-    const document = uri
+    let document = uri
       ? vscode.workspace.textDocuments.find(open => open.uri.toString() === uri)
       : vscode.window.activeTextEditor?.document;
     if (!document || !isApplication(document) || (field &&
         (typeof field.component !== "string" || !Array.isArray(field.ancestors)))) {
       return;
     }
+    const project = path.basename(document.fileName, ".mewl");
     const cancellation = new vscode.CancellationTokenSource();
-    try {
+    async function readDocs() {
       const model = await readModel(document, cancellation.token);
-      if (!model) {
+      const rule = field && model && componentRule(model, field.component, parentRule(model, field.ancestors));
+      return model && (!field || rule) ? renderModel(project, model, field && { component: field.component, rule }) : null;
+    }
+    let panel;
+    try {
+      const docs = await readDocs();
+      if (!docs) {
         vscode.window.showWarningMessage("Install dependencies to view the connector model.");
         return;
       }
-      const project = path.basename(document.fileName, ".mewl");
-      const rule = field && componentRule(model, field.component, parentRule(model, field.ancestors));
-      if (field && !rule) {
-        return;
-      }
-      const panel = vscode.window.createWebviewPanel("mewl.connectorModel", field?.component ?? `${project} model`,
+      panel = vscode.window.createWebviewPanel("mewl.connectorModel", field?.component ?? `${project} model`,
         { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
-        { enableFindWidget: true, localResourceRoots: [] });
-      panel.webview.html = renderModel(project, model, field && { component: field.component, rule });
+        { enableFindWidget: true, enableScripts: true, localResourceRoots: [] });
+      panel.webview.html = docs;
+      let busy = false;
+      let disposed = false;
+      const subscription = panel.webview.onDidReceiveMessage(async message => {
+        if (message?.type === "nicknames") {
+          await manageNicknames(document);
+          return;
+        }
+        if (message?.type !== "refresh" || busy) {
+          return;
+        }
+        busy = true;
+        modelCache.clear();
+        let refreshed;
+        try {
+          if (document.isClosed) {
+            document = await vscode.workspace.openTextDocument(document.uri);
+          }
+          refreshed = isApplication(document) && await readDocs();
+        } catch (error) {
+          output.appendLine(String(error));
+        } finally {
+          busy = false;
+        }
+        if (!disposed) {
+          if (refreshed) {
+            panel.webview.html = refreshed;
+          } else {
+            panel.webview.postMessage({ type: "refreshError", message: "Couldn’t reload the model. Install dependencies and try again." });
+          }
+        }
+      });
+      panel.onDidDispose(() => {
+        disposed = true;
+        cancellation.cancel();
+        cancellation.dispose();
+        subscription.dispose();
+      });
     } finally {
-      cancellation.dispose();
+      if (!panel) {
+        cancellation.dispose();
+      }
     }
   }
 
@@ -221,11 +283,7 @@ function activate(context) {
       title: `Resolve connector reference ${fix.nickname}`,
       prompt: "Enter the connector's pinned Maven coordinate",
       placeHolder: "group:artifact:version",
-      validateInput(input) {
-        const coordinate = input.trim();
-        return /^[A-Za-z0-9._-]+:[A-Za-z0-9._-]+:[A-Za-z0-9._-]+$/.test(coordinate) &&
-          !/:(LATEST|RELEASE)$/i.test(coordinate) ? undefined : "Enter group:artifact:version with an exact version.";
-      },
+      validateInput: validateCoordinate,
     });
     if (!value || document.isClosed || document.version !== version) {
       return;
@@ -247,14 +305,58 @@ function activate(context) {
   }
 
   function remember(document, nickname, coordinate) {
-    cli(document, ["remember", "--", nickname, coordinate], undefined, (error, stdout, stderr) => {
-      if (error) {
-        output.appendLine(stderr.trim() || error.message);
-        vscode.window.showErrorMessage("Mewl couldn’t remember the nickname. See the Mewl output channel.");
-      } else if (stdout.trim()) {
-        output.appendLine(stdout.trim());
-      }
+    return new Promise(resolve => {
+      cli(document, ["remember", "--", nickname, coordinate], undefined, (error, stdout, stderr) => {
+        if (error) {
+          output.appendLine(stderr.trim() || error.message);
+          vscode.window.showErrorMessage("Mewl couldn’t remember the nickname. See the Mewl output channel.");
+        } else {
+          if (stdout.trim()) { output.appendLine(stdout.trim()); }
+          refresh();
+        }
+        resolve(!error);
+      });
     });
+  }
+
+  async function manageNicknames(document = vscode.window.activeTextEditor?.document) {
+    const nicknames = await new Promise(resolve => {
+      cli(document, ["nicknames", "--json"], undefined, (error, stdout, stderr) => {
+        try {
+          if (error) { throw new Error(stderr.trim() || error.message); }
+          resolve(Object.entries(JSON.parse(stdout)).map(([label, description]) => ({ label, description })));
+        } catch (failure) {
+          output.appendLine(String(failure));
+          vscode.window.showErrorMessage("Mewl couldn’t list nicknames. See the Mewl output channel.");
+          resolve(null);
+        }
+      });
+    });
+    if (!nicknames) {
+      return;
+    }
+    if (!nicknames.length) {
+      vscode.window.showInformationMessage("No Mewl connector nicknames saved.");
+      return;
+    }
+    const selected = await vscode.window.showQuickPick(nicknames, {
+      title: "Mewl Connector Nicknames",
+      placeHolder: "Select a nickname to edit its Maven coordinate",
+      matchOnDescription: true,
+    });
+    if (!selected) {
+      return;
+    }
+    const coordinate = await vscode.window.showInputBox({
+      title: `Edit coordinate for ${selected.label}`,
+      prompt: "Enter an exact Maven coordinate",
+      value: selected.description,
+      validateInput: validateCoordinate,
+    });
+    if (coordinate && coordinate.trim() !== selected.description &&
+        await remember(document, selected.label, coordinate.trim())) {
+      vscode.window.showInformationMessage(`Updated Mewl nickname ${selected.label}.`);
+    }
   }
 
   async function rememberBy(uri, index, expected) {
@@ -286,6 +388,7 @@ function activate(context) {
     vscode.commands.registerCommand("mewl.install", install),
     vscode.commands.registerCommand("mewl.openModel", openModel),
     vscode.commands.registerCommand("mewl.showModel", () => openModel()),
+    vscode.commands.registerCommand("mewl.manageNicknames", () => manageNicknames()),
     vscode.languages.registerDocumentLinkProvider(mewlDocuments, { provideDocumentLinks: fileLinks }),
     vscode.commands.registerCommand("mewl.resolveReference", resolveReference),
     vscode.commands.registerCommand("mewl.rememberBy", rememberBy),
@@ -500,14 +603,19 @@ function parentRule(model, components) {
   return components.reduce((rule, field) => componentRule(model, field.component, rule, field.role), undefined);
 }
 
+function validateCoordinate(input) {
+  const coordinate = input.trim();
+  return /^[A-Za-z0-9._-]+:[A-Za-z0-9._-]+:[A-Za-z0-9._-]+$/.test(coordinate) &&
+    !/:(LATEST|RELEASE)$/i.test(coordinate) ? undefined : "Enter group:artifact:version with an exact version.";
+}
+
 function dependencyCoordinate(entry) {
   const coordinate = isMap(entry) && entry.get("classifier") === "mule-plugin" &&
     (!entry.has("type") || entry.get("type") === "jar") && !entry.has("scope")
     ? ["group", "artifact", "version"].map(key => entry.get(key) ?? "").join(":")
     : entry?.value;
-  return typeof coordinate === "string" &&
-    /^[A-Za-z0-9._-]+:[A-Za-z0-9._-]+:[A-Za-z0-9._-]+$/.test(coordinate) &&
-    !/:(LATEST|RELEASE)$/i.test(coordinate) ? coordinate : undefined;
+  return typeof coordinate === "string" && coordinate.trim() === coordinate &&
+    !validateCoordinate(coordinate) ? coordinate : undefined;
 }
 
 function installModelHover(document, diagnostic, structural) {
@@ -1170,7 +1278,8 @@ function completions(document, position, model) {
 
 function editorDiagnostic(document, yaml, item) {
   let range;
-  if (Number.isInteger(item.line) && Number.isInteger(item.column)) {
+  const needsExactRange = typeof item.replacement === "string" || typeof item.dependency_reference === "string";
+  if (!needsExactRange && Number.isInteger(item.line) && Number.isInteger(item.column)) {
     const start = document.validatePosition(new vscode.Position(Math.max(0, item.line - 1), Math.max(0, item.column - 1)));
     range = new vscode.Range(start, document.positionAt(document.offsetAt(start) + 1));
   } else if (yaml && Array.isArray(item.path) && item.path.length) {

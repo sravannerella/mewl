@@ -1,0 +1,25 @@
+---
+name: mewl
+description: Author, import, validate, and generate MuleSoft Mule applications using Mewl shorthand YAML and the Mewl CLI. Use when working with .mewl files, changing Mule flows or APIKit routing, looking up pinned connector models, or syncing existing Mule XML into Mewl.
+---
+
+# Mewl
+
+Use the project’s `.mewl` file as the source for the Mule XML files it manages. Mewl resolves connector metadata, validates the shorthand, and generates XML deterministically.
+
+## Workflow
+
+1. Start at the Mule project root. Read project guidance, including `AGENT.md` and `AGENTS.md` when present. Inspect the `.mewl` file, the affected XML and resources, and the POM. Run `mewl --version` and use `mewl help <command>` for the installed version’s flags. If the CLI is missing, report the missing prerequisite before claiming validation or generation.
+2. For a new project, run `mewl . --name order-api`. For an XML-only project, run `mewl .` beside its POM to import supported XML. When a `.mewl` file already exists, `mewl .` reuses it. Compare affected XML for drift before editing. If a fresh import is needed for comparison, import a disposable copy with no `.mewl` file and reconcile the changes. Keep unrelated files outside the edit.
+3. Follow the [connector version workflow](references/workflows.md#choose-a-connector-version). Keep the project’s existing pin, then use `mewl resolve <connector>` for a saved nickname or cached version. An explicit version takes precedence. A request for “latest” calls for checking the official release documentation and updating the project’s exact pin. Start with MuleSoft’s GitHub connector docs when Anypoint credentials are unavailable. Inspect the local model before installing. Run `mewl install <project.mewl>` for missing or changed models, then query only the component and nested fields you need.
+4. Edit the `.mewl` file for structural changes. A small change can be made directly in XML if the task calls for it. Mirror direct changes to managed XML in its `.mewl` source before regenerating. Edit an external `.dwl` file directly when its location and wiring stay the same.
+5. Run `mewl validate <project.mewl> --json`, then `mewl generate <project.mewl> --dry-run --json`. Follow diagnostics to the source field and review the planned file changes. If Mewl reports XML drift, reconcile it before generating. Apply with `mewl generate <project.mewl>` from the project root, review the diff, and run the relevant project tests.
+
+## Authoring rules
+
+- Use shorthand component keys. Core processors use bare names such as `logger` and `flow-ref`. Qualify connector components such as `http:listener` and `ee:dynamic-evaluate`. Use `files` to select paths under `src/main/mule` and keep shared configurations in `global.xml` when managed there.
+- Use `on_error` beside `steps` on a flow or inside `try`. Each handler uses `strategy`, `error_type`, and `steps`. Read `mewl syntax on_error` before writing handlers. Use `routes` for Scatter-Gather and First Successful. A subflow has no source or local error handler.
+- Give each Transform payload, attributes output, and variable its own `.dwl` resource. Reference its path from the Transform mapping. Keep shared settings in `common.yaml`; keep environment-specific values in the appropriate dev, QA, or prod file. Use `${secure::property.name}` for secrets and supply `mule.key` through deployment settings.
+- For HTTP changes, update the API contract and check that APIKit routes every implemented endpoint. Keep required health at `GET /api/v1/health`. Use the Mule event correlation ID and DataWeave `now()` for the health timestamp. Follow the project’s application rules for logging, error envelopes, retries, and health probes.
+
+Use the installed connector model for names, types, required fields, allowed children, and configuration references. Use project tests or runtime evidence for behavior that static validation cannot establish.

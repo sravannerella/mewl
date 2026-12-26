@@ -1,3 +1,4 @@
+const { randomBytes } = require("node:crypto");
 const authoring = require("./mewl-schema.json");
 
 const htmlEntities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -53,16 +54,87 @@ function componentDetails(component, rule) {
   </div>`;
 }
 
+function modelPanelScript() {
+  const vscode = acquireVsCodeApi();
+  const search = document.getElementById("model-search");
+  const refresh = document.getElementById("model-refresh");
+  const status = document.getElementById("model-status");
+  const entries = Array.from(document.querySelectorAll("[data-model-entry]"), element => ({
+    element,
+    text: (element.dataset.modelEntry + " " + element.textContent).toLowerCase(),
+  }));
+  const sections = Array.from(document.querySelectorAll("[data-model-section]"));
+  const navigation = Array.from(document.querySelectorAll("nav a"));
+  const expanded = new Map();
+
+  function filter() {
+    const terms = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    let matches = 0;
+    for (const { element, text } of entries) {
+      element.hidden = !terms.every(term => text.includes(term));
+      if (!element.hidden) { matches++; }
+      for (const detail of [element, ...element.querySelectorAll("details")]) {
+        if (!terms.length && expanded.has(detail)) {
+          detail.open = expanded.get(detail);
+          expanded.delete(detail);
+        } else if (terms.length && !element.hidden) {
+          if (!expanded.has(detail)) { expanded.set(detail, detail.open); }
+          detail.open = true;
+        }
+      }
+    }
+    for (const section of sections) {
+      section.hidden = !section.querySelector("[data-model-entry]:not([hidden])");
+    }
+    for (const link of navigation) {
+      const target = document.getElementById(link.hash.slice(1));
+      link.hidden = target?.hidden ?? false;
+    }
+    status.textContent = terms.length
+      ? matches ? `${matches} matching component${matches === 1 ? "" : "s"}` : "No matching documentation."
+      : "";
+    vscode.setState({ search: search.value });
+  }
+
+  search.value = vscode.getState()?.search ?? "";
+  search.addEventListener("input", filter);
+  refresh.addEventListener("click", () => {
+    refresh.disabled = true;
+    status.textContent = "Refreshing model…";
+    vscode.postMessage({ type: "refresh" });
+  });
+  document.getElementById("model-nicknames").addEventListener("click", () => {
+    vscode.postMessage({ type: "nicknames" });
+  });
+  window.addEventListener("message", ({ data }) => {
+    if (data?.type === "refreshError") {
+      refresh.disabled = false;
+      status.textContent = data.message;
+    }
+  });
+  filter();
+}
+
 function document(title, content) {
+  const nonce = randomBytes(18).toString("base64");
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'">
 <title>${escape(title)}</title>
 <style>
   body { padding: 24px clamp(16px, 4vw, 44px) 36px; color: var(--vscode-editor-foreground); background: var(--vscode-editor-background); font-family: var(--vscode-font-family, system-ui); line-height: 1.5; overflow-wrap: anywhere; }
   main { max-width: 960px; margin: auto; }
   h1 { margin: 0 0 .2em; font-size: 1.9em; font-weight: 650; }
   h2 { margin: 0; font-size: 1.35em; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: .5em; align-items: center; margin: 1em 0 .4em; }
+  .toolbar label { flex: 1 1 230px; }
+  input, button { box-sizing: border-box; padding: .5em .7em; font: inherit; }
+  input { width: 100%; border: 1px solid var(--vscode-input-border, transparent); background: var(--vscode-input-background); color: var(--vscode-input-foreground); }
+  button { border: 1px solid var(--vscode-button-border, transparent); background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); cursor: pointer; }
+  button:hover { background: var(--vscode-button-secondaryHoverBackground); }
+  input:focus-visible, button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+  #model-status { min-height: 1.5em; color: var(--vscode-descriptionForeground); }
+  [hidden] { display: none !important; }
   p { margin: .6em 0; }
   nav { display: flex; flex-wrap: wrap; gap: .4em 1em; margin: 1.25em 0; }
   section { margin-top: 1.7em; }
@@ -83,7 +155,15 @@ function document(title, content) {
   dl { margin: 1em 0; }
   dt { font-weight: 600; margin-top: .5em; }
   dd { margin-left: 0; }
-</style></head><body><main>${content}</main></body></html>`;
+</style></head><body><main>
+<div class="toolbar">
+  <label><input type="search" id="model-search" aria-label="Search model docs" placeholder="Search components or parameters"></label>
+  <button type="button" id="model-refresh">Refresh model</button>
+  <button type="button" id="model-nicknames">Connector nicknames</button>
+</div>
+<p id="model-status" role="status"></p>
+${content}</main>
+<script nonce="${nonce}">(${modelPanelScript.toString()})();</script></body></html>`;
 }
 
 function coordinate(module) {
@@ -102,8 +182,10 @@ function renderModel(project, model, selected) {
     ].filter(([, value]) => value).map(([label, value]) => `<dt>${label}</dt><dd>${code(value)}</dd>`).join("");
     return document(component, `<h1>${code(component)}</h1><p>${escape(roles[rule.role] ?? rule.role)}</p>
       ${origin ? `<p class="coordinate">${origin}</p>` : ""}
-      ${componentDetails(component, rule)}
-      ${metadata ? `<details><summary>XML reference</summary><dl>${metadata}</dl></details>` : ""}`);
+      <article data-model-entry="${escape(component)}">
+        ${componentDetails(component, rule)}
+        ${metadata ? `<details><summary>XML reference</summary><dl>${metadata}</dl></details>` : ""}
+      </article>`);
   }
   const modules = Object.entries(model.modules);
   const navigation = modules.map(([prefix], index) => `<a href="#connector-${index}">${escape(prefix)}</a>`).join("");
@@ -111,10 +193,10 @@ function renderModel(project, model, selected) {
     const origin = coordinate(module);
     const components = Object.entries(module.components).map(([name, rule]) => {
       const component = `${prefix}:${name}`;
-      return `<details><summary>${code(name)}<span class="role">${escape(roles[rule.role] ?? rule.role)}</span></summary>
+      return `<details data-model-entry="${escape(component)}"><summary>${code(name)}<span class="role">${escape(roles[rule.role] ?? rule.role)}</span></summary>
         ${componentDetails(component, rule)}</details>`;
     }).join("");
-    return `<section id="connector-${index}"><h2>${escape(prefix)}</h2>
+    return `<section id="connector-${index}" data-model-section><h2>${escape(prefix)}</h2>
       ${origin ? `<p class="coordinate">${origin}</p>` : ""}${components}</section>`;
   }).join("");
   return document(`${project} connector model`, `<h1>Connector model</h1><p>${escape(project)}</p>

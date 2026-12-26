@@ -1,6 +1,6 @@
 use super::{
     compile_validated, models,
-    project::{self, References},
+    project::References,
     rule, split, App, FlowKind, Map, Node, Registry, Role, Rule,
 };
 use anyhow::{bail, Result};
@@ -14,31 +14,31 @@ use std::{
 
 #[derive(Serialize)]
 #[serde(untagged)]
-enum Segment {
+pub(super) enum Segment {
     Key(&'static str),
     Field(String),
     Index(usize),
 }
 
 #[derive(Serialize)]
-struct Diagnostic {
+pub(super) struct Diagnostic {
     code: &'static str,
     message: String,
-    path: Vec<Segment>,
+    pub(super) path: Vec<Segment>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    line: Option<usize>,
+    pub(super) line: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    column: Option<usize>,
+    pub(super) column: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     replacement: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     dependency_reference: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    highlight_key: Option<bool>,
+    pub(super) highlight_key: Option<bool>,
 }
 
 impl Diagnostic {
-    fn new(code: &'static str, message: impl Into<String>) -> Self {
+    pub(super) fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -78,7 +78,7 @@ impl Diagnostic {
         format!("{} ({location}): {}", input.display(), self.message)
     }
 
-    fn at(mut self, segment: Segment) -> Self {
+    pub(super) fn at(mut self, segment: Segment) -> Self {
         self.path.insert(0, segment);
         self
     }
@@ -205,7 +205,7 @@ impl Model<'_> {
                 );
             }
             if let Some(parameter) = definition.parameters.get(key) {
-                let placeholder = value.contains("${");
+                let placeholder = value.split_once("${").is_some_and(|(_, rest)| rest.split_once('}').is_some_and(|(key, _)| !key.is_empty()));
                 let expression = value.starts_with("#[") && value.ends_with(']');
                 if expression && parameter.literal_only {
                     diagnostics.push(
@@ -216,6 +216,16 @@ impl Model<'_> {
                         .at(Field(key.clone()))
                         .at(Key("parameters")),
                     );
+                } else if !placeholder && !expression && key == "port"
+                    && matches!(node.component.as_str(), "http:listener-connection" | "http:request-connection")
+                    && value.parse::<u16>().is_err()
+                {
+                    diagnostics.push(Diagnostic::new("parameter-type", "HTTP port expects an integer from 0 to 65535.")
+                        .at(Field(key.clone())).at(Key("parameters")));
+                } else if !placeholder && !expression && !literal_matches(parameter.value_type.as_deref(), value) {
+                    diagnostics.push(Diagnostic::new("parameter-type", format!(
+                        "`{key}` expects {}. Received `{value}`.", parameter.value_type.as_deref().unwrap_or("a literal")
+                    )).at(Field(key.clone())).at(Key("parameters")));
                 } else if !placeholder
                     && !expression
                     && !parameter.choices.is_empty()
@@ -352,6 +362,15 @@ impl Model<'_> {
                     })
             })
             .collect()
+    }
+}
+
+fn literal_matches(kind: Option<&str>, value: &str) -> bool {
+    match kind {
+        Some("Number" | "Decimal" | "Double" | "Float") => value.parse::<f64>().is_ok_and(f64::is_finite),
+        Some("Integer" | "Long" | "Short" | "Byte") => value.parse::<i64>().is_ok(),
+        Some("Boolean") => matches!(value, "true" | "false" | "1" | "0"),
+        _ => true,
     }
 }
 
@@ -718,22 +737,35 @@ fn resolve_names(app: &mut App, registry: &Registry) -> Vec<Diagnostic> {
     errors
 }
 
+fn model_diagnostics(app: &mut App, registry: &Registry, existing: Option<&References>) -> Vec<Diagnostic> {
+    let errors = resolve_names(app, registry);
+    if errors.is_empty() { validate(app, registry, existing) } else { errors }
+}
+
 pub(super) fn check(app: &mut App, registry: &Registry, existing: Option<&References>) -> Result<()> {
-    let mut errors = resolve_names(app, registry);
-    if errors.is_empty() {
-        errors = validate(app, registry, existing);
+    let errors = model_diagnostics(app, registry, existing);
+    ensure_diagnostics(None, errors)
+}
+
+fn ensure_diagnostics(input: Option<&Path>, mut errors: Vec<Diagnostic>) -> Result<()> {
+    if let Some(input) = input {
+        super::lint_locations::annotate(&fs::read(input)?, &mut errors);
     }
     if !errors.is_empty() {
-        bail!(
-            "{}",
-            errors
-                .iter()
-                .map(|d| d.message.as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
+        bail!("{}", errors.iter().map(|d| match input {
+            Some(input) => d.text(input),
+            None => d.message.clone(),
+        }).collect::<Vec<_>>().join("\n"));
     }
     Ok(())
+}
+
+pub(super) fn check_at(input: &Path, app: &mut App, registry: &Registry, existing: Option<&References>) -> Result<()> {
+    let mut errors = model_diagnostics(app, registry, existing);
+    if errors.is_empty() {
+        errors.extend(super::apikit_lint::check(input, app, existing)?);
+    }
+    ensure_diagnostics(Some(input), errors)
 }
 
 pub(super) fn checked_compile(app: &mut App, registry: &Registry, base: &Path) -> Result<Map<Vec<u8>>> {
@@ -786,19 +818,15 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
                 dependency.group, dependency.artifact, dependency.version,
             )).at(Segment::Index(index)).at(Segment::Key("dependencies")));
         }
-        let registry = match models::registry_for_dependencies(project, &app.pinned_dependencies()) {
+        let registry = match super::preflight::registry(project, &app) {
             Ok(registry) => registry,
             Err(error) => {
                 diagnostics.push(Diagnostic::new("model", format!("{error:#}")));
                 return Ok((diagnostics, 0));
             }
         };
-        let references = match project {
-            Some(directory) if project::has_mule_xml(directory)? => {
-                Some(project::references(directory, super::input_base(input), &app, &registry)?)
-            }
-            _ => None,
-        };
+        let property = super::preflight::prepare_properties(input, &mut app)?;
+        let references = super::preflight::references(project, input, &app, &registry, property.as_ref())?;
         let mut names = resolve_names(&mut app, &registry);
         if names.iter().any(|diagnostic| diagnostic.code == "invalid-error-handler-key") {
             if let Ok(value) = serde_yaml::from_slice(&bytes) {
@@ -814,18 +842,14 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
         } else {
             diagnostics.extend(names);
         }
+        if diagnostics.is_empty() {
+            diagnostics.extend(super::apikit_lint::check(input, &app, references.as_ref())?);
+        }
         if !diagnostics.is_empty() {
+            super::lint_locations::annotate(&bytes, &mut diagnostics);
             return Ok((diagnostics, 0));
         }
-        let base = input
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let compiled = if references.is_some() {
-            super::render_application(&app, &registry, Map::new())
-        } else {
-            compile_validated(&app, &registry, base)
-        };
+        let compiled = super::preflight::compile(input, &app, &registry, project.filter(|_| references.is_some()), property.as_ref());
         match compiled {
             Ok(files) => Ok((Vec::new(), files.len())),
             Err(error) => Ok((

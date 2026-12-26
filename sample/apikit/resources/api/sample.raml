@@ -1,9 +1,26 @@
 #%RAML 1.0
 title: sample
 version: v1
+baseUri: http://localhost:8081/api/v1
+types:
+  Health:
+    type: object
+    properties:
+      status:
+        type: string
+        enum: [up, down]
+      message: string
+      correlationId: string
+      timestamp: datetime
 /health:
   get:
+    description: Report whether the application and its required dependencies are ready.
     responses:
       200:
+        description: Application is ready.
         body:
-          application/json:
+          application/json: Health
+      503:
+        description: A required dependency is unavailable.
+        body:
+          application/json: Health

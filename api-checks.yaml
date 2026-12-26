@@ -1,0 +1,85 @@
+# Set a rule to false to skip it. Paths are relative to this file.
+spec: sample/apikit/resources/api/sample.raml
+rules:
+
+  # Exchange 2.2.0
+  owasp-api-security:
+    broken-user-authentication-authenticate-api: true
+    broken-user-authentication-use-tls: true
+    excessive-data-exposure-mandatory-schema: true
+    improper-assets-management-environment-info: true
+    improper-assets-management-version: true
+    injection-pattern-on-string-parameters: true
+    lack-of-resources-and-rate-limiting-too-many-requests: true
+    use-https-for-scheme-protocol: true
+    broken-object-level-authorization-use-guids: true
+
+  # Exchange 1.6.5
+  anypoint-best-practices:
+    api-must-have-title: true
+    base-url-pattern-server: true
+    camel-case-fields: true
+    define-path-params: true
+    define-path-template-variables: true
+    duplicated-entry-in-enum: true
+    media-type-headers-response: true
+    no-2xx-response: true
+    no-eval-in-markdown: true
+    no-script-tags-in-markdown: true
+    operations-must-have-identifiers: true
+    path-declarations-must-exist: true
+    path-not-include-query: true
+    provide-examples: true
+    resource-use-lowercase: true
+    use-schemas-requests: true
+    use-schemas-responses: true
+    api-must-have-description: true
+    api-must-have-documentation: true
+    date-only-representation: true
+    date-time-representation: true
+    headers-must-have-descriptions: true
+    heterogeneous-union: true
+    nil-union-antipattern: true
+    node-shapes-must-have-descriptions: true
+    non-scalar-url-parameters: true
+    not-anonymous-types: true
+    open-schemas-ignored: true
+    operations-must-have-descriptions: true
+    path-keys-no-trailing-slash: true
+    preferred-media-type-representations: true
+    property-shape-ranges-must-have-descriptions: true
+    query-params-must-have-descriptions: true
+    request-response-antipattern: true
+    responses-must-have-descriptions: true
+    standard-delete-status-codes: true
+    standard-get-status-codes: true
+    standard-post-status-codes: true
+    standard-put-status-codes: true
+    unsupported-response-schema-shapes: true
+
+  # Exchange 1.3.1
+  https-enforcement:
+    use-https-for-callbacks: true
+    use-https-for-scheme-protocol: true
+    use-https-for-urls: true
+
+  # Exchange 1.2.1
+  required-examples:
+    provide-examples-on-parameters: true
+    provide-examples-on-payloads: true
+
+  # Exchange 1.2.0
+  openapi-best-practices:
+    operation-default-response: true
+    operation-operationId: true
+    operation-operationId-hyphen-case: true
+    info-contact: true
+    info-description: true
+    info-license: true
+    license-url: true
+    openapi-tags: true
+    operation-description: true
+    operation-singular-tag: true
+    operation-tag-defined: true
+    operation-tags: true
+    tag-description: true

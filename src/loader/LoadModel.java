@@ -8,6 +8,7 @@ import org.mule.runtime.api.meta.model.ExtensionModel;
 import org.mule.runtime.extension.api.persistence.ExtensionModelJsonSerializer;
 import org.mule.runtime.extension.api.loader.ExtensionModelLoadingRequest;
 import org.mule.runtime.module.extension.internal.capability.xml.schema.DefaultExtensionSchemaGenerator;
+import org.mule.runtime.module.extension.internal.loader.java.CraftedExtensionModelLoader;
 import org.mule.runtime.module.extension.internal.loader.java.DefaultJavaExtensionModelLoader;
 
 class LoadModel {
@@ -15,7 +16,8 @@ class LoadModel {
         var directory = Path.of(args[0]);
         var descriptors = Files.readAllLines(directory.resolve("connectors.tsv"));
         var empty = DslResolvingContext.getDefault(Set.of());
-        var loader = new DefaultJavaExtensionModelLoader();
+        var javaLoader = new DefaultJavaExtensionModelLoader();
+        var craftedLoader = new CraftedExtensionModelLoader();
         var classes = Thread.currentThread().getContextClassLoader();
         Map<Integer, ExtensionModel> models = new LinkedHashMap<>();
         for (int index = 0; index < descriptors.size(); index++) {
@@ -23,6 +25,7 @@ class LoadModel {
             try {
                 var request = ExtensionModelLoadingRequest.builder(classes, empty)
                     .addParameter("type", descriptor[0]).addParameter("version", descriptor[1]).build();
+                var loader = descriptor[2].equals("crafted") ? craftedLoader : javaLoader;
                 models.put(index, loader.loadExtensionModel(request));
             } catch (Exception | LinkageError error) {
                 Files.writeString(directory.resolve(index + ".error"), error.toString());

@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "@aml-org/amf-custom-validator": "1.5.0",
+    "amf-client-js": "5.17.0"
+  }
+}

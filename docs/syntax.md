@@ -23,7 +23,7 @@ files:
     flows:
       - name: health
         source:
-          http:listener: { config-ref: health-http, path: /health }
+          http:listener: { config-ref: health-http, path: /api/v1/health }
         steps:
           - flow-ref: { name: health-implementation }
   - fileName: implementation/get-health.xml
@@ -116,16 +116,47 @@ source:
 
 ## transform
 
-Transform fields accept a DataWeave path relative to `resources/`, scalar literals, expressions written as `"#[...]"`, or a complete script in a `{ text: ... }` mapping. Use `{ resource: ... }` for a file without a `.dwl` extension.
+Author each Transform output in a separate `.dwl` file and reference it by its resource path. Use `{ resource: ... }` for a file without a `.dwl` extension. Mewl preserves inline forms when importing existing Mule XML.
 
 ```yaml
 - transform:
     payload: dw/response.dwl
     variables:
-      httpStatus: 500
-      customerId: "#[payload.customerId]"
+      httpStatus: dw/http-status.dwl
+      customerId: dw/customer-id.dwl
 ```
 
+
+## environment_config
+
+Use `mewl . --with-config` to add configuration for dev, QA, and prod. Add `--with-deps secure-properties:1.3.1` when the project needs environment-specific encrypted values.
+
+```yaml
+configs:
+  components:
+    - global-property: { name: mule.env, value: dev }
+    - configuration-properties: { file: 'config/${mule.env}.yaml' }
+    - configuration-properties: { file: config/common.yaml }
+    - secure-properties:config:
+        name: EnvironmentSecrets
+        file: 'config/secure-${mule.env}.yaml'
+        key: '${mule.key}'
+```
+
+Put shared values in `common.yaml` and environment-specific values in `dev.yaml`, `qa.yaml`, or `prod.yaml`. Use encrypted values in the corresponding `secure-*.yaml` files and `${secure::property.name}` references in flows. Set `mule.env` and supply `mule.key` at deployment. Mewl copies the matching resources into `src/main/resources/config/` when generating.
+
+## dynamic_evaluate
+
+Use `ee:dynamic-evaluate` to evaluate a trusted DataWeave script selected by an expression. Keep variable inputs in the optional `ee:parameters` child. The Mule EE runtime supplies this component.
+
+```yaml
+- ee:dynamic-evaluate:
+    expression: "#[vars.trustedScript]"
+    target: result
+  children:
+    - ee:parameters: {}
+      text: '#[{orderId: vars.orderId}]'
+```
 
 ## apikit
 
@@ -137,7 +168,7 @@ files:
     flows:
       - name: sample
         source:
-          http:listener: { config-ref: health-http, path: '/api/*' }
+          http:listener: { config-ref: health-http, path: '/api/v1/*' }
         steps:
           - apikit:router: { config-ref: sample-api }
       - name: get:\health:sample-api

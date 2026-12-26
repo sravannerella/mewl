@@ -1,0 +1,223 @@
+- id: owasp-api-security
+  version: 2.2.0
+  sha256: fbdacb2623402ada866ad1b6d41807e8fa09529dac69ffdaee67627147022fa6
+  rules:
+  - id: broken-user-authentication-authenticate-api
+    severity: violation
+    description: Security scheme must be applied at global or operation level.
+  - id: broken-user-authentication-use-tls
+    severity: violation
+    description: Use HTTPS for the API base URI.
+  - id: excessive-data-exposure-mandatory-schema
+    severity: violation
+    description: Use schemas or data types in the specification to determine the format of the response bodies.
+  - id: improper-assets-management-environment-info
+    severity: violation
+    description: API must have a description.
+  - id: improper-assets-management-version
+    severity: violation
+    description: Declare an API version.
+  - id: injection-pattern-on-string-parameters
+    severity: violation
+    description: Declare a pattern for applicable string parameters.
+  - id: lack-of-resources-and-rate-limiting-too-many-requests
+    severity: violation
+    description: Document a 429 response on operations that declare a 200 response.
+  - id: use-https-for-scheme-protocol
+    severity: violation
+    description: Exclude HTTP from the declared protocol schemes.
+  - id: broken-object-level-authorization-use-guids
+    severity: warning
+    description: Apply the published GUID pattern to parameters with names ending in id.
+- id: anypoint-best-practices
+  version: 1.6.5
+  sha256: 38d2e507859afda97ae37206d542c70541eb616a413b800c37e0696458ec7dc6
+  rules:
+  - id: api-must-have-title
+    severity: violation
+    description: Provide the title for the API.
+  - id: base-url-pattern-server
+    severity: violation
+    description: Include the API segment and major version in the base server URL, such as /api/v1.
+  - id: camel-case-fields
+    severity: violation
+    description: Use camelCase for schema field names.
+  - id: define-path-params
+    severity: violation
+    description: Declare the parameters referenced in the path template.
+  - id: define-path-template-variables
+    severity: violation
+    description: Use declared path parameters in the path template.
+  - id: duplicated-entry-in-enum
+    severity: violation
+    description: Enum values must be unique.
+  - id: media-type-headers-response
+    severity: violation
+    description: Declare Content-Type for responses covered by the rule.
+  - id: no-2xx-response
+    severity: violation
+    description: Describe a 2xx response for each operation.
+  - id: no-eval-in-markdown
+    severity: violation
+    description: Keep eval() out of Markdown documentation.
+  - id: no-script-tags-in-markdown
+    severity: violation
+    description: Keep script tags out of Markdown documentation.
+  - id: operations-must-have-identifiers
+    severity: violation
+    description: Provide identifiers or display names for the operations.
+  - id: path-declarations-must-exist
+    severity: violation
+    description: Provide parameter declarations for templated paths.
+  - id: path-not-include-query
+    severity: violation
+    description: Declare query parameters separately from endpoint paths.
+  - id: provide-examples
+    severity: violation
+    description: Always include examples in requests and responses.
+  - id: resource-use-lowercase
+    severity: violation
+    description: Use lowercase endpoint paths.
+  - id: use-schemas-requests
+    severity: violation
+    description: Use schemas or data types in the specification to determine the format of the request bodies.
+  - id: use-schemas-responses
+    severity: violation
+    description: Use schemas or data types in the specification to determine the format of the response bodies.
+  - id: api-must-have-description
+    severity: warning
+    description: Provide the description for the API.
+  - id: api-must-have-documentation
+    severity: warning
+    description: Provide the documentation for the API.
+  - id: date-only-representation
+    severity: warning
+    description: Use ISO 8601 calendar dates for date-only fields.
+  - id: date-time-representation
+    severity: warning
+    description: Use the published ISO 8601 formats for date-time fields.
+  - id: headers-must-have-descriptions
+    severity: warning
+    description: Describe headers.
+  - id: heterogeneous-union
+    severity: warning
+    description: Use compatible types in unions.
+  - id: nil-union-antipattern
+    severity: warning
+    description: Prefer optional properties to nullable unions in the covered cases.
+  - id: node-shapes-must-have-descriptions
+    severity: warning
+    description: Describe object schemas.
+  - id: non-scalar-url-parameters
+    severity: warning
+    description: Use scalar values for URL parameters covered by the rule.
+  - id: not-anonymous-types
+    severity: warning
+    description: Reference named schemas for covered response types.
+  - id: open-schemas-ignored
+    severity: warning
+    description: Use closed object schemas in contexts covered by the rule.
+  - id: operations-must-have-descriptions
+    severity: warning
+    description: Provide descriptions for the operations.
+  - id: path-keys-no-trailing-slash
+    severity: warning
+    description: Use the canonical path without a trailing slash.
+  - id: preferred-media-type-representations
+    severity: warning
+    description: Use the published preferred media representations.
+  - id: property-shape-ranges-must-have-descriptions
+    severity: warning
+    description: Provide descriptions for properties.
+  - id: query-params-must-have-descriptions
+    severity: warning
+    description: Describe query parameters.
+  - id: request-response-antipattern
+    severity: warning
+    description: Avoid using request and response fields in the object shapes covered by the rule.
+  - id: responses-must-have-descriptions
+    severity: warning
+    description: Describe responses.
+  - id: standard-delete-status-codes
+    severity: warning
+    description: Avoid non-standard status codes for DELETE operations.
+  - id: standard-get-status-codes
+    severity: warning
+    description: Avoid non-standard status codes for GET operations.
+  - id: standard-post-status-codes
+    severity: warning
+    description: Avoid non-standard status codes for POST operations.
+  - id: standard-put-status-codes
+    severity: warning
+    description: Use PUT response codes allowed by the published ruleset.
+  - id: unsupported-response-schema-shapes
+    severity: warning
+    description: Use supported response schema shapes.
+- id: https-enforcement
+  version: 1.3.1
+  sha256: bc9edfc5beb58c7d6d9ea9372794391dcbe74737e545371820d95442ca288dba
+  rules:
+  - id: use-https-for-callbacks
+    severity: violation
+    description: Use HTTPS callback URLs.
+  - id: use-https-for-scheme-protocol
+    severity: violation
+    description: Exclude HTTP from the declared protocol schemes.
+  - id: use-https-for-urls
+    severity: violation
+    description: Use HTTPS server URLs or schemes according to the published profile.
+- id: required-examples
+  version: 1.2.1
+  sha256: bfc55f9a9b51dda721e97299a7c42ecbe571e2171080ad9f5e6ca5bd26f09c4d
+  rules:
+  - id: provide-examples-on-parameters
+    severity: violation
+    description: Always include examples in parameters and headers.
+  - id: provide-examples-on-payloads
+    severity: violation
+    description: Provide examples for request and response payloads.
+- id: openapi-best-practices
+  version: 1.2.0
+  sha256: 15acf8b35e9fe75632e749b132fcc453345606ea719f6529d1c79cb43ce44c62
+  rules:
+  - id: operation-default-response
+    severity: violation
+    description: Do not use a default response. Provide a valid status code.
+  - id: operation-operationId
+    severity: violation
+    description: Operation 'the selected value' must have and operationId field describing the actions that are being
+      performed in hyphen-case.
+  - id: operation-operationId-hyphen-case
+    severity: violation
+    description: The 'the selected value' operation ID must be a lower-hyphen-case string.
+  - id: info-contact
+    severity: warning
+    description: Include contact information of the person responsible for maintaining this API, so they can answer any
+      questions.
+  - id: info-description
+    severity: warning
+    description: Provide a description for the API.
+  - id: info-license
+    severity: warning
+    description: You should include licensing information.
+  - id: license-url
+    severity: warning
+    description: The 'the selected value' license URL should be provided.
+  - id: openapi-tags
+    severity: warning
+    description: Please add tags to your API to have better documentation.
+  - id: operation-description
+    severity: warning
+    description: Operation 'the selected value' should have a description.
+  - id: operation-singular-tag
+    severity: warning
+    description: Use only one tag for operation 'the selected value' to avoid duplicate content.
+  - id: operation-tag-defined
+    severity: warning
+    description: Declare operation tags in the API tag list.
+  - id: operation-tags
+    severity: warning
+    description: Operation 'the selected value' needs to have tags defined.
+  - id: tag-description
+    severity: warning
+    description: Tags should have a description.

@@ -10,7 +10,17 @@ fn parse(bytes: &[u8]) -> Result<Document<'_>> {
     Ok(Document::parse(std::str::from_utf8(bytes)?)?)
 }
 
-fn pom_dependencies(root: Xml<'_, '_>, registry: &Registry) -> Vec<super::DependencyReference> {
+pub(super) fn pom_version<'a>(root: Xml<'a, 'a>, raw: &'a str) -> Option<&'a str> {
+    if !raw.contains("${") {
+        return Some(raw);
+    }
+    let key = raw.strip_prefix("${")?.strip_suffix('}')?;
+    root.children().find(|node| node.has_tag_name("properties"))?
+        .children().find(|node| node.has_tag_name(key))?.text().map(str::trim)
+        .filter(|value| super::pinned_version(value))
+}
+
+pub(super) fn pom_dependencies(root: Xml<'_, '_>, registry: &Registry) -> Vec<super::DependencyReference> {
     root.children()
         .find(|node| node.has_tag_name("dependencies"))
         .into_iter()
@@ -22,7 +32,7 @@ fn pom_dependencies(root: Xml<'_, '_>, registry: &Registry) -> Vec<super::Depend
             let group = value("groupId")?;
             let artifact = value("artifactId")?;
             let classifier = value("classifier");
-            let literal_version = value("version").filter(|version| !version.contains("${"));
+            let literal_version = value("version").and_then(|version| pom_version(root, version));
             let version = literal_version.or_else(|| {
                 if classifier != Some("mule-plugin") {
                     return None;

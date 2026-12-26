@@ -31,7 +31,7 @@ struct Connector {
 }
 
 enum Loader {
-    Java { class: String, version: String },
+    Java { class: String, version: String, crafted: bool },
     Embedded { model: Vec<u8>, schema: Vec<u8> },
     Unsupported(String),
 }
@@ -171,7 +171,15 @@ fn core_catalog() -> &'static CoreCatalog {
     })
 }
 
-fn builtins() -> Registry {
+fn ee_catalog() -> &'static CoreCatalog {
+    static CATALOG: OnceLock<CoreCatalog> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        serde_json::from_str(include_str!("models/ee-elements.json"))
+            .expect("Bundled Mule EE catalog must be valid")
+    })
+}
+
+pub(super) fn builtins() -> Registry {
     let rule = |role, required: &[&str], optional: &[&str], children: &[&str]| Rule {
         role,
         required: required.iter().map(|s| s.to_string()).collect(),
@@ -340,41 +348,7 @@ fn builtins() -> Registry {
                 module(
                     "http://www.mulesoft.org/schema/mule/ee/core",
                     "mule-ee.xsd",
-                    Map::from([
-                        (
-                            "transform".into(),
-                            rule(Role::Processor, &[], &[], &["ee:message", "ee:variables"]),
-                        ),
-                        (
-                            "message".into(),
-                            rule(Role::Child, &[], &[], &["ee:set-payload", "ee:set-attributes"]),
-                        ),
-                        (
-                            "set-payload".into(),
-                            Rule {
-                                allows_text: true,
-                                ..rule(Role::Child, &[], &["resource"], &[])
-                            },
-                        ),
-                        (
-                            "set-attributes".into(),
-                            Rule {
-                                allows_text: true,
-                                ..rule(Role::Child, &[], &["resource"], &[])
-                            },
-                        ),
-                        (
-                            "variables".into(),
-                            rule(Role::Child, &[], &[], &["ee:set-variable"]),
-                        ),
-                        (
-                            "set-variable".into(),
-                            Rule {
-                                allows_text: true,
-                                ..rule(Role::Child, &["variableName"], &["resource"], &[])
-                            },
-                        ),
-                    ]),
+                    ee_catalog().components.clone(),
                 ),
             ),
         ]),
@@ -382,6 +356,10 @@ fn builtins() -> Registry {
 }
 
 pub(super) fn registry(project: Option<&Path>) -> Result<Registry> {
+    registry_filtered(project, None)
+}
+
+fn registry_filtered(project: Option<&Path>, prefixes: Option<&[&str]>) -> Result<Registry> {
     let db = database(&home()?)?;
     let keys = match project {
         Some(project) => super::project::prepared_models(project)?,
@@ -400,16 +378,26 @@ pub(super) fn registry(project: Option<&Path>) -> Result<Registry> {
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         }
     };
-    registry_from_keys(&db, keys)
+    registry_from_keys(&db, keys, prefixes)
 }
 
 pub(super) fn resolved_registry(keys: Vec<ModelKey>) -> Result<Registry> {
-    registry_from_keys(&database(&home()?)?, keys)
+    registry_from_keys(&database(&home()?)?, keys, None)
 }
 
-fn registry_from_keys(db: &Connection, keys: Vec<ModelKey>) -> Result<Registry> {
+fn registry_from_keys(db: &Connection, keys: Vec<ModelKey>, prefixes: Option<&[&str]>) -> Result<Registry> {
     let mut registry = builtins();
     for key in keys {
+        if let Some(prefixes) = prefixes {
+            let prefix: Option<String> = db.query_row(
+                "SELECT prefix FROM models WHERE format=? AND group_id=? AND artifact=? AND version=? AND sha=?",
+                params![MODEL_FORMAT, key.group, key.artifact, key.version, key.sha],
+                |row| row.get(0),
+            ).optional()?;
+            if !prefix.as_deref().is_some_and(|prefix| prefixes.contains(&prefix)) {
+                continue;
+            }
+        }
         let (prefix, module) = cached(db, &key)?.with_context(|| {
             format!(
                 "Missing model for {}:{}:{}. Run mewl install again.",
@@ -430,15 +418,32 @@ pub(super) fn registry_for_dependencies(
     dependencies: &[super::DeclaredDependency],
 ) -> Result<Registry> {
     let registry = match registry(project) {
-        Err(_) if project.is_some() => registry(None)?,
+        Err(_) if project.is_some() => builtins(),
         result => result?,
     };
     overlay_dependencies(registry, dependencies)
 }
 
+pub(super) fn lookup_registry(project: Option<&Path>, dependencies: Option<&[super::DeclaredDependency]>, prefixes: Option<&[&str]>) -> Result<Registry> {
+    if let Some(dependencies) = dependencies {
+        let base = project.and_then(|path| registry_filtered(Some(path), prefixes).ok()).unwrap_or_else(builtins);
+        overlay_filtered(base, dependencies, prefixes)
+    } else {
+        registry_filtered(project, prefixes)
+    }
+}
+
 pub(super) fn overlay_dependencies(
+    registry: Registry,
+    dependencies: &[super::DeclaredDependency],
+) -> Result<Registry> {
+    overlay_filtered(registry, dependencies, None)
+}
+
+fn overlay_filtered(
     mut registry: Registry,
     dependencies: &[super::DeclaredDependency],
+    prefixes: Option<&[&str]>,
 ) -> Result<Registry> {
     if dependencies.is_empty() {
         return Ok(registry);
@@ -461,19 +466,20 @@ pub(super) fn overlay_dependencies(
         registry
             .modules
             .retain(|_, module| !module.dependency.as_ref().is_some_and(same_artifact));
-        let sha: Option<String> = db.query_row(
-            "SELECT sha FROM models WHERE format=? AND group_id=? AND artifact=? AND version=? ORDER BY sha LIMIT 1",
+        let metadata: Option<(String, String)> = db.query_row(
+            "SELECT sha, prefix FROM models WHERE format=? AND group_id=? AND artifact=? AND version=? ORDER BY sha LIMIT 1",
             params![MODEL_FORMAT, dependency.group, dependency.artifact, dependency.version],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?;
-        if let Some(sha) = sha {
+        if let Some((sha, prefix)) = metadata.filter(|(_, prefix)| prefixes.is_none_or(|list| list.contains(&prefix.as_str()))) {
             let key = ModelKey {
                 group: dependency.group.clone(),
                 artifact: dependency.artifact.clone(),
                 version: dependency.version.clone(),
                 sha,
             };
-            if let Some((prefix, module)) = cached(&db, &key)? {
+            if let Some((_, module)) = cached(&db, &key)? {
+                ensure!(!registry.modules.contains_key(&prefix), "Multiple models use the connector prefix {prefix}");
                 registry.modules.insert(prefix, module);
             }
         }
@@ -616,10 +622,19 @@ pub(super) fn resolve_reference(reference: &str) -> Result<Option<super::Declare
         "object-store" => ("org.mule.connectors", "mule-objectstore-connector"),
         "http" => ("org.mule.connectors", "mule-http-connector"),
         "apikit" => ("org.mule.modules", "mule-apikit-module"),
+        "secure-properties" => ("com.mulesoft.modules", "mule-secure-configuration-property-module"),
         _ => return Ok(None),
     };
     super::DeclaredDependency::try_from(super::DependencyInput::Coordinate(format!("{group}:{artifact}:{version}")))
         .map(Some).map_err(anyhow::Error::msg)
+}
+
+fn requires_connector_model(group: &str, artifact: &str) -> bool {
+    matches!(
+        (group, artifact),
+        ("org.mule.modules", "mule-apikit-module")
+            | ("com.mulesoft.modules", "mule-secure-configuration-property-module")
+    )
 }
 
 pub(super) fn missing_dependencies(app: &super::App) -> Result<Vec<usize>> {
@@ -639,13 +654,14 @@ pub(super) fn missing_dependencies(app: &super::App) -> Result<Vec<usize>> {
             params![dependency.group, dependency.artifact, dependency.version, dependency.classifier.as_deref().unwrap_or("")],
             |row| row.get::<_, bool>(0),
         )?;
-        let api_model_missing = dependency.artifact == "mule-apikit-module" && dependency.group == "org.mule.modules"
+        let connector_model_missing = dependency.classifier.as_deref() == Some("mule-plugin")
+            && requires_connector_model(&dependency.group, &dependency.artifact)
             && !db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM models WHERE format=?1 AND group_id=?2 AND artifact=?3 AND version=?4)",
                 params![MODEL_FORMAT, dependency.group, dependency.artifact, dependency.version],
                 |row| row.get::<_, bool>(0),
             )?;
-        if !found || api_model_missing {
+        if !found || connector_model_missing {
             missing.push(index);
         }
     }
@@ -782,7 +798,9 @@ fn connector(root: &Path, path: &Path) -> Result<Option<Connector>> {
             }))?,
             schema: schema.clone(),
         }
-    } else if loader["id"] == "java" {
+    } else if loader["id"] == "java"
+        || (loader["id"] == "crafted" && requires_connector_model(&key.group, &key.artifact))
+    {
         let class = loader["attributes"]["type"]
             .as_str()
             .context("Java extension type missing")?;
@@ -800,6 +818,7 @@ fn connector(root: &Path, path: &Path) -> Result<Option<Connector>> {
         Loader::Java {
             class: class.into(),
             version: version.into(),
+            crafted: loader["id"] == "crafted",
         }
     } else {
         Loader::Unsupported(loader["id"].as_str().unwrap_or("missing").into())
@@ -863,10 +882,10 @@ pub(super) fn cache_dependencies(
     let mut java_count = 0;
     let mut need_java = false;
     for connector in &connectors {
-        if let Loader::Java { class, version } = &connector.entry {
+        if let Loader::Java { class, version, crafted } = &connector.entry {
             java_indexes.push(Some(java_count));
             java_count += 1;
-            descriptors.push_str(&format!("{class}\t{version}\n"));
+            descriptors.push_str(&format!("{class}\t{version}\t{}\n", if *crafted { "crafted" } else { "java" }));
             need_java |= cached(&db, &connector.key)?.is_none();
         } else {
             java_indexes.push(None);
@@ -1006,4 +1025,68 @@ pub(super) fn fetch(name: &str, version: &str) -> Result<()> {
     println!("Model database: {}", home.join("models.sqlite3").display());
     println!("Review cached models with mewl model");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn generates_dynamic_evaluate_and_cache_from_the_ee_catalog() {
+        let registry = builtins();
+        let ee = &registry.modules["ee"].components;
+        let evaluate = &ee["dynamic-evaluate"];
+        assert_eq!(evaluate.role, Role::Processor);
+        assert_eq!(evaluate.required, ["expression"]);
+        assert!(evaluate.children_by_element["ee:parameters"].allows_text);
+        assert_eq!(ee["cache"].role, Role::Processor);
+
+        let mut app: super::super::App = serde_yaml::from_str(r##"
+name: demo
+group: com.example
+version: 1.0.0
+flows:
+  - name: demo
+    steps:
+      - ee:dynamic-evaluate:
+          expression: '#[vars.script]'
+        children:
+          - ee:parameters: {}
+            text: '#[{message: payload}]'
+      - ee:cache:
+          steps:
+            - logger: { message: cached }
+"##).unwrap();
+        super::super::lint::check(&mut app, &registry, None).unwrap();
+        let files = super::super::render_application(&app, &registry, Map::new()).unwrap();
+        let xml = std::str::from_utf8(&files["src/main/mule/application.xml"]).unwrap();
+        assert!(xml.contains("<ee:dynamic-evaluate expression=\"#[vars.script]\">"));
+        assert!(xml.contains("<ee:parameters>#[{message: payload}]</ee:parameters>"));
+        assert!(xml.contains("<ee:cache>\n"));
+        assert!(xml.contains("<logger message=\"cached\""));
+    }
+
+    #[test]
+    fn secure_configuration_properties_selects_the_crafted_java_loader() {
+        let temp = tempfile::tempdir().unwrap();
+        let group = "com.mulesoft.modules";
+        let artifact = "mule-secure-configuration-property-module";
+        let version = "1.3.1";
+        let root = temp.path();
+        let path = root.join("com/mulesoft/modules").join(artifact).join(version)
+            .join(format!("{artifact}-{version}-mule-plugin.jar"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut jar = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        jar.start_file(DESCRIPTOR, zip::write::SimpleFileOptions::default()).unwrap();
+        jar.write_all(br#"{"extensionModelLoaderDescriptor":{"id":"crafted","attributes":{"type":"example.SecureDelegate"}}}"#)
+            .unwrap();
+        jar.finish().unwrap();
+
+        let selected = connector(root, &path).unwrap().unwrap();
+        assert_eq!(selected.key.group, group);
+        assert!(requires_connector_model(group, artifact));
+        assert!(matches!(selected.entry, Loader::Java { crafted: true, ref class, ref version }
+            if class == "example.SecureDelegate" && version == "1.3.1"));
+    }
 }

@@ -6,7 +6,7 @@
 
 Write Mule flows in YAML, validate them against connector models, and generate Mule XML with the CLI. The VS Code extension adds completions, diagnostics, and browsable connector documentation.
 
-[CLI reference](docs/cli.md) · [Syntax guide](docs/syntax.md) · [Sample projects](sample/README.md) · [VS Code setup](vscode/README.md) · [Agent guidance](AGENTS.md)
+[CLI reference](docs/cli.md) · [Syntax guide](docs/syntax.md) · [Sample projects](sample/README.md) · [VS Code setup](vscode/README.md) · [Agent skill](skills/README.md) · [Agent guidance](AGENTS.md)
 
 ## Quick start
 
@@ -27,23 +27,32 @@ mewl validate order-api.mewl --json
 mewl generate order-api.mewl
 ```
 
-The starter serves `GET /health` on port 8081. Add `--with-config` at initialization to put the HTTP settings in `resources/config/common.yaml`. Add `--with-api RAML` or `--with-api OAS` for an APIKit starter that serves `GET /api/health`.
+The starter serves `GET /api/v1/health` on port 8081. Add `--with-config` for shared settings in `common.yaml` and separate files for dev, QA, and prod. Add `--with-api RAML` or `--with-api OAS` to scaffold a contract and APIKit router for the same endpoint. [Environment configuration](docs/authoring.md#environment-configuration)
 
 ## Common commands
 
 | Goal | Command |
 | --- | --- |
+| Find Mule 4 connectors and Maven coordinates in public Anypoint Exchange | `mewl search amazon s3` |
+| Find a connector version in saved nicknames or the local model cache | `mewl resolve salesforce` |
 | Import an existing Mule project | `mewl .` |
+| Add environment configuration and a dependency to an existing project | `mewl . --with-config --with-deps secure-properties:1.3.1` |
 | Add a connector dependency | `mewl add-deps http:1.10.3 order-api.mewl` |
 | Download declared dependencies and cache their models | `mewl install order-api.mewl` |
 | Find components in the cached models | `mewl model --file order-api.mewl --module http --search listener` |
 | Look up the Mewl syntax for an error handler | `mewl syntax on_error` |
 | Check the YAML before generating | `mewl validate order-api.mewl --json` |
+| Preview XML, POM, and resource changes | `mewl generate order-api.mewl --dry-run --json` |
+| Check an API contract against Exchange rules | `mewl check --file api-checks.yaml --json` |
 | Generate or update Mule XML | `mewl generate order-api.mewl` |
 
-Run `mewl .` beside an existing `pom.xml` and `src/main/mule` to import supported flows. Edit the resulting `.mewl` file, then run `mewl generate` in the same directory to update the listed XML files. Initialization adds `AGENT.md` for project authoring rules and `AGENTS.md` for the agent workflow and command reference.
+Run `mewl .` beside an existing `pom.xml` and `src/main/mule` to import supported flows. Edit the resulting `.mewl` file, then run `mewl generate` in the same directory to update the listed XML files. Initialization creates a short `AGENTS.md` that points to the shared Mewl skill. Existing project guidance is preserved.
+
+For connector details, use `mewl model --component http:listener` or add `--child` and `--parameters` to narrow the output further. Use `mewl model --full` for the complete registry.
 
 For all commands, including batch initialization, connector nicknames, snapshots, and restore, see the [CLI reference](docs/cli.md).
+
+Use `mewl resolve` to reuse a local version. For a new connector or an explicit upgrade, check the supported versions and Maven coordinates in the catalog. The GitHub docs provide connector details and links to release notes without an Anypoint account. [MuleSoft connector docs](https://github.com/mulesoft/docs-connectors) · [Version selection workflow](skills/mewl/references/workflows.md#choose-a-connector-version)
 
 ## VS Code
 
