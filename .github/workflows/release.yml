@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  package:
+  build:
     strategy:
       fail-fast: false
       matrix:
@@ -20,60 +20,57 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Build tagged CLI
+      - name: Build and verify tagged CLI
         shell: bash
         env:
           RUST_TARGET: ${{ matrix.target }}
           BINARY: ${{ matrix.binary }}
-          PLATFORM: ${{ matrix.platform }}
         run: |
           rustup target add "$RUST_TARGET"
           cargo build --release --locked --target "$RUST_TARGET"
-          version="${GITHUB_REF_NAME#v}"
           binary="target/$RUST_TARGET/release/$BINARY"
-          test "$("$binary" --version)" = "mewl $version"
-          test "$(node -p 'require("./vscode/package.json").version')" = "$version"
-          mkdir -p dist vscode/cli
-          cp "$binary" "vscode/cli/$BINARY"
-          tar -czf "dist/mewl-$version-$PLATFORM.tar.gz" -C vscode/cli "$BINARY"
-      - name: Package VS Code extension
-        shell: pwsh
-        env:
-          PLATFORM: ${{ matrix.platform }}
-        run: |
-          npm install --prefix vscode --no-package-lock
-          npm install --prefix .mewl-vsce --no-package-lock --no-save @vscode/vsce@4.1.1
-          Set-Location vscode
-          node --test tests/cli-runtime.test.js
-          $version = $env:GITHUB_REF_NAME.Substring(1)
-          $platform = $env:PLATFORM
-          node ../.mewl-vsce/node_modules/@vscode/vsce/vsce package --target $platform --out "../dist/mewl-vscode-$version-$platform.vsix"
+          test "$("$binary" --version)" = "mewl ${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          cp "$binary" "dist/$BINARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: mewl-${{ matrix.platform }}
+          name: cli-${{ matrix.platform }}
           path: dist/*
           if-no-files-found: error
 
   publish:
-    needs: package
-    if: ${{ !cancelled() }}
+    needs: build
     runs-on: ubuntu-22.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - uses: actions/download-artifact@v4
         with:
-          path: dist
-          merge-multiple: true
-      - name: Publish releases
+          path: binaries
+      - name: Package the CLI and extension for each platform
+        working-directory: vscode
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          test "$(node -p 'require("./package.json").version')" = "$version"
+          npm install --no-package-lock
+          npm install --prefix ../packager --no-save --no-package-lock @vscode/vsce@4.1.1
+          node --test tests/cli-runtime.test.js
+          mkdir -p ../dist cli
+          for platform in linux-x64 darwin-arm64 darwin-x64 win32-x64; do
+            binary=mewl
+            if [ "$platform" = "win32-x64" ]; then
+              binary=mewl.exe
+            fi
+            install -m 0755 "../binaries/cli-$platform/$binary" "cli/$binary"
+            tar -czf "../dist/mewl-$version-$platform.tar.gz" -C cli "$binary"
+            node ../packager/node_modules/@vscode/vsce/vsce package --target "$platform" --out "../dist/mewl-vscode-$version-$platform.vsix"
+            rm "cli/$binary"
+          done
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --clobber --repo "$GITHUB_REPOSITORY"
-          else
-            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"
-          fi
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --latest

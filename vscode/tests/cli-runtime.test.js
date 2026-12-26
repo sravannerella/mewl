@@ -25,7 +25,7 @@ async function fixture(t) {
     if (process.platform === "win32") {
       await fs.copyFile(path.join(__dirname, "..", "cli", binary), target);
     } else {
-      await fs.writeFile(target, "#!/bin/sh\nprintf 'mewl 0.22.1\\n'\n", { mode: 0o755 });
+      await fs.writeFile(target, "#!/bin/sh\nprintf 'mewl 0.22.2\\n'\n", { mode: 0o755 });
     }
   };
   await writeTool(path.join(bundle, binary));
@@ -33,7 +33,7 @@ async function fixture(t) {
   const context = {
     globalStorageUri: { fsPath: storage },
     globalState: { get: key => state.get(key), update: async (key, value) => state.set(key, value) },
-    extension: { packageJSON: { version: "0.22.1" } },
+    extension: { packageJSON: { version: "0.22.2" } },
     asAbsolutePath: relative => path.join(root, "extension", relative),
   };
   return { context, storage, system, writeTool };
@@ -46,7 +46,7 @@ test("installs the bundled CLI once and removes only the managed copy", async t 
   await fs.writeFile(preference, "keep");
   const runtime = createRuntime(context);
   await Promise.all([runtime.ensure(), runtime.ensure()]);
-  assert.equal(runtime.executable, path.join(storage, "managed-cli", "0.22.1", binary));
+  assert.equal(runtime.executable, path.join(storage, "managed-cli", "0.22.2", binary));
   assert.ok(await runtime.hasManaged());
   await runtime.remove();
   assert.equal(await runtime.hasManaged(), false);
