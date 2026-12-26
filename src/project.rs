@@ -250,20 +250,24 @@ pub(super) fn references(project: &Path, base: &Path, app: &App, registry: &Regi
 struct XmlUpdate {
     path: PathBuf,
     before: Option<String>,
-    after: String,
-    replacement: tempfile::NamedTempFile,
+    after: Option<String>,
+    replacement: Option<tempfile::NamedTempFile>,
     backup: Option<tempfile::NamedTempFile>,
 }
 
 pub(super) struct FileChange {
     pub path: PathBuf,
     pub before: Option<Vec<u8>>,
-    pub after: Vec<u8>,
+    pub after: Option<Vec<u8>>,
 }
 
 impl FileChange {
     pub(super) fn new(path: PathBuf, before: Option<Vec<u8>>, after: Vec<u8>) -> Self {
-        Self { path, before, after }
+        Self { path, before, after: Some(after) }
+    }
+
+    pub(super) fn remove(path: PathBuf, before: Vec<u8>) -> Self {
+        Self { path, before: Some(before), after: None }
     }
 }
 
@@ -307,33 +311,34 @@ pub(super) fn apply_changes(changes: Vec<FileChange>) -> Result<usize> {
         let parent = path.parent().context("XML output has no parent directory")?;
         fs::create_dir_all(parent)?;
         let permissions = metadata.map(|metadata| metadata.permissions());
-        let replacement = staged_file(parent, &bytes, permissions.clone())?;
+        let replacement = bytes.as_ref().map(|bytes| staged_file(parent, bytes, permissions.clone())).transpose()?;
         let backup = original.as_ref().map(|bytes| staged_file(parent, bytes, permissions)).transpose()?;
         updates.push(XmlUpdate {
             before: original.as_deref().map(digest),
-            after: digest(&bytes),
+            after: bytes.as_deref().map(digest),
             path,
             replacement,
             backup,
         });
     }
 
-    let mut applied: Vec<(PathBuf, String, Option<tempfile::NamedTempFile>)> = Vec::new();
+    let mut applied: Vec<(PathBuf, Option<String>, Option<tempfile::NamedTempFile>)> = Vec::new();
     for update in updates {
         let result = (|| -> Result<()> {
             let current = existing_xml_file(&update.path)?.map(|_| file_hash(&update.path)).transpose()?;
             ensure!(current == update.before, "File changed during generation: {}", update.path.display());
-            if update.before.is_some() {
-                update.replacement.persist(&update.path)?;
-            } else {
-                update.replacement.persist_noclobber(&update.path)?;
+            match update.replacement {
+                Some(file) if update.before.is_some() => { file.persist(&update.path)?; }
+                Some(file) => { file.persist_noclobber(&update.path)?; }
+                None => fs::remove_file(&update.path)?,
             }
             Ok(())
         })();
         if let Err(error) = result {
             for (path, after, backup) in applied.into_iter().rev() {
                 let rollback = (|| -> Result<()> {
-                    ensure!(existing_xml_file(&path)?.is_some() && file_hash(&path)? == after,
+                    let current = existing_xml_file(&path)?.map(|_| file_hash(&path)).transpose()?;
+                    ensure!(current == after,
                         "File changed after generation: {}", path.display());
                     if let Some(backup) = backup {
                         backup.persist(&path)?;

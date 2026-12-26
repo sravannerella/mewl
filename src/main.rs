@@ -18,6 +18,7 @@ mod lint;
 mod lint_locations;
 mod apikit_lint;
 mod models;
+mod munit;
 mod portable;
 mod preflight;
 mod properties;
@@ -193,6 +194,8 @@ enum Command {
     /// Generate Mule project files in the current directory.
     #[command(after_help = "Example: mewl generate order-api.mewl")]
     Generate {
+        #[command(subcommand)]
+        command: Option<GenerateCommand>,
         input: Option<PathBuf>,
         /// Repeat for each initialized project. Format: NAME[=PATH]
         #[arg(long = "project", value_name = "PROJECT", conflicts_with_all = ["input", "prepared"])]
@@ -211,6 +214,13 @@ enum Command {
         #[arg(long)]
         allow_xml_drift: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum GenerateCommand {
+    /// Experimental. Generate MUnit tests from existing Mule flows.
+    #[command(after_help = "Example: mewl generate tests --file orders.tests.mewl --postman")]
+    Tests(munit::TestArgs),
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -1296,6 +1306,9 @@ fn first_document(directory: &Path) -> Result<Option<PathBuf>> {
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let name = PathBuf::from(entry.file_name());
+        if name.to_string_lossy().to_ascii_lowercase().ends_with(".tests.mewl") {
+            continue;
+        }
         let Some(extension) = name.extension().and_then(|ext| ext.to_str()) else {
             continue;
         };
@@ -1575,7 +1588,13 @@ fn main() -> Result<()> {
             let changes = preflight::finish(plan_generation(&input, Some(&project), &project, options)?, options)?;
             preflight::report(&changes, false, false)
         },
-        Command::Generate { input, projects, prepared, output, dry_run, json, allow_xml_drift } => {
+        Command::Generate { command, input, projects, prepared, output, dry_run, json, allow_xml_drift } => {
+            if let Some(GenerateCommand::Tests(args)) = command {
+                ensure!(input.is_none() && projects.is_empty() && prepared.is_none() && output == Path::new(".")
+                    && !dry_run && !json && !allow_xml_drift,
+                    "Use the test options after 'mewl generate tests'.");
+                return munit::run(args);
+            }
             let options = preflight::Options { dry_run, allow_xml_drift };
             let result = if projects.is_empty() {
                 plan_generation(&document_input(input, false)?, prepared.as_deref(), &output, options)

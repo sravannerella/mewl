@@ -23,6 +23,7 @@ Use `mewl check --file api-checks.yaml` to check RAML or OpenAPI against pinned 
 | `mewl generate order-api.mewl` | Generate or update the project. Run it from the Mule project root for in-place updates. Use `--output <dir>` for another destination and `--prepared <project-dir>` to use an existing Maven project as the source. |
 | `mewl generate order-api.mewl --dry-run --json` | Preview file creations and updates without writing project files or running Maven. Run `mewl install` first when the required dependency models are missing. Omit `--json` for text output. |
 | `mewl generate --output projects --project api --project worker=jobs/worker` | Generate the initialized projects under a shared directory. |
+| `mewl generate tests --file orders.tests.mewl --postman` | Experimental. Start a separate MUnit definition from existing flows or generate suites from its cases. Omit `--postman` to generate MUnit only. [MUnit guide](munit.md) |
 | `mewl sync-properties order-api.mewl` | Add missing property references as blank keys in `common.yaml`. Review the file after synchronization. |
 
 ## Manage dependencies and models

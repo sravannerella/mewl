@@ -12,6 +12,7 @@ const mewlDocuments = { language: "mewl", scheme: "file" };
 
 function isApplication(document) {
   return document.uri.scheme === "file" && document.languageId === "mewl" &&
+    !document.fileName.toLowerCase().endsWith(".tests.mewl") &&
     documentKind(document.getText()) === "application";
 }
 

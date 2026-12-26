@@ -23,3 +23,7 @@ Use the project’s `.mewl` file as the source for the Mule XML files it manages
 - For HTTP changes, update the API contract and check that APIKit routes every implemented endpoint. Keep required health at `GET /api/v1/health`. Use the Mule event correlation ID and DataWeave `now()` for the health timestamp. Follow the project’s application rules for logging, error envelopes, retries, and health probes.
 
 Use the installed connector model for names, types, required fields, allowed children, and configuration references. Use project tests or runtime evidence for behavior that static validation cannot establish.
+
+## Experimental MUnit
+
+When the user requests new MUnit tests, run `mewl generate tests` from the Mule project root to discover existing flows and create a separate `application.tests.mewl`. Add cases with explicit payload or HTTP status expectations, and mock external operations using test data. Rerun `mewl generate tests`, then run `mvn -f pom.mewl-tests.xml test`. Use `--postman` on generation when the user requests a collection for the same-app HTTP cases.

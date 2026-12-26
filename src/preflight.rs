@@ -40,7 +40,9 @@ pub(super) fn finish(changes: Vec<project::FileChange>, options: Options) -> Res
     let summary = changes
         .iter()
         .map(|change| Change {
-            action: if change.before.is_some() {
+            action: if change.after.is_none() {
+                "remove"
+            } else if change.before.is_some() {
                 "update"
             } else {
                 "create"

@@ -45,12 +45,15 @@ The starter serves `GET /api/v1/health` on port 8081. Add `--with-config` for sh
 | Preview XML, POM, and resource changes | `mewl generate order-api.mewl --dry-run --json` |
 | Check an API contract against Exchange rules | `mewl check --file api-checks.yaml --json` |
 | Generate or update Mule XML | `mewl generate order-api.mewl` |
+| Create an experimental MUnit test definition from existing flows | `mewl generate tests` |
 
 Run `mewl .` beside an existing `pom.xml` and `src/main/mule` to import supported flows. Edit the resulting `.mewl` file, then run `mewl generate` in the same directory to update the listed XML files. Initialization creates a short `AGENTS.md` that points to the shared Mewl skill. Existing project guidance is preserved.
 
 For connector details, use `mewl model --component http:listener` or add `--child` and `--parameters` to narrow the output further. Use `mewl model --full` for the complete registry.
 
 For all commands, including batch initialization, connector nicknames, snapshots, and restore, see the [CLI reference](docs/cli.md).
+
+MUnit generation is opt-in. Add expectations to the separate `.tests.mewl` definition, then rerun the command to generate parameterized suites. [Experimental MUnit and Postman guide](docs/munit.md)
 
 Use `mewl resolve` to reuse a local version. For a new connector or an explicit upgrade, check the supported versions and Maven coordinates in the catalog. The GitHub docs provide connector details and links to release notes without an Anypoint account. [MuleSoft connector docs](https://github.com/mulesoft/docs-connectors) · [Version selection workflow](skills/mewl/references/workflows.md#choose-a-connector-version)
 
