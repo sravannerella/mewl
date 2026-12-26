@@ -56,29 +56,47 @@ function projectFor(file) {
   }
 }
 
+const modelCache = new Map();
+
 function readModel(document, token) {
   const project = projectFor(document.fileName);
   const dependencies = parseDocument(document.getText()).get("dependencies", true);
   const declared = Array.isArray(dependencies?.items)
     ? dependencies.items.map(item => item?.toJSON?.()).filter(item => item != null)
     : [];
-  const yaml = JSON.stringify({ dependencies: declared });
-  const args = ["model", ...(project ? ["--project", project] : []), "--stdin"];
-  return new Promise(resolve => {
-    const child = cli(document, args, yaml, (error, stdout) => {
-      cancellation.dispose();
-      if (error || token.isCancellationRequested) {
-        return resolve(null);
+  const source = JSON.stringify({ dependencies: declared });
+  const executable = vscode.workspace.getConfiguration("mewl", document.uri).get("executable", "mewl");
+  const key = JSON.stringify([project ?? path.dirname(document.fileName), executable, source]);
+  if (!modelCache.has(key)) {
+    const args = ["model", ...(project ? ["--project", project] : []), "--stdin", "--full"];
+    const request = new Promise(resolve => {
+      function complete(error, stdout) {
+        try {
+          const model = error ? null : JSON.parse(stdout);
+          resolve(model?.modules ? model : null);
+        } catch {
+          resolve(null);
+        }
       }
-      try {
-        const model = JSON.parse(stdout);
-        return resolve(model?.modules ? model : null);
-      } catch {
-        return resolve(null);
+      cli(document, args, source, (error, stdout, stderr) => {
+        if (error && /unexpected argument.*--full/.test(stderr)) {
+          cli(document, args.slice(0, -1), source, complete);
+        } else {
+          complete(error, stdout);
+        }
+      });
+    });
+    modelCache.set(key, request);
+    if (modelCache.size > 32) {
+      modelCache.delete(modelCache.keys().next().value);
+    }
+    request.then(model => {
+      if (!model && modelCache.get(key) === request) {
+        modelCache.delete(key);
       }
     });
-    const cancellation = token.onCancellationRequested(() => child.kill());
-  });
+  }
+  return modelCache.get(key).then(model => token.isCancellationRequested ? null : model);
 }
 
 function activate(context) {
@@ -149,6 +167,7 @@ function activate(context) {
   }
 
   function refresh() {
+    modelCache.clear();
     vscode.workspace.textDocuments.forEach(schedule);
   }
 
@@ -217,6 +236,7 @@ function activate(context) {
           return;
         }
         busy = true;
+        modelCache.clear();
         let refreshed;
         try {
           if (document.isClosed) {
@@ -1258,7 +1278,8 @@ function completions(document, position, model) {
 
 function editorDiagnostic(document, yaml, item) {
   let range;
-  if (Number.isInteger(item.line) && Number.isInteger(item.column)) {
+  const needsExactRange = typeof item.replacement === "string" || typeof item.dependency_reference === "string";
+  if (!needsExactRange && Number.isInteger(item.line) && Number.isInteger(item.column)) {
     const start = document.validatePosition(new vscode.Position(Math.max(0, item.line - 1), Math.max(0, item.column - 1)));
     range = new vscode.Range(start, document.positionAt(document.offsetAt(start) + 1));
   } else if (yaml && Array.isArray(item.path) && item.path.length) {

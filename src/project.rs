@@ -158,7 +158,7 @@ pub(super) fn write_generated(output: &Path, files: Map<Vec<u8>>) -> Result<()> 
     write_into(output, files)
 }
 
-fn output_path(output: &Path, name: &str) -> Result<PathBuf> {
+pub(super) fn output_path(output: &Path, name: &str) -> Result<PathBuf> {
     safe_relative(Path::new(name))?;
     let path = output.join(name);
     for parent in path.ancestors().skip(1).take_while(|parent| *parent != output) {
@@ -255,10 +255,22 @@ struct XmlUpdate {
     backup: Option<tempfile::NamedTempFile>,
 }
 
+pub(super) struct FileChange {
+    pub path: PathBuf,
+    pub before: Option<Vec<u8>>,
+    pub after: Vec<u8>,
+}
+
+impl FileChange {
+    pub(super) fn new(path: PathBuf, before: Option<Vec<u8>>, after: Vec<u8>) -> Self {
+        Self { path, before, after }
+    }
+}
+
 fn existing_xml_file(path: &Path) -> Result<Option<fs::Metadata>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => Ok(Some(metadata)),
-        Ok(_) => bail!("Cannot update nonregular XML path {}", path.display()),
+        Ok(_) => bail!("Cannot update nonregular path {}", path.display()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
@@ -273,16 +285,25 @@ fn staged_file(parent: &Path, bytes: &[u8], permissions: Option<fs::Permissions>
     Ok(file)
 }
 
-pub(super) fn update_xml(project: &Path, files: Map<Vec<u8>>) -> Result<usize> {
-    let mut updates = Vec::new();
+pub(super) fn plan_changes(project: &Path, files: Map<Vec<u8>>, replace: bool) -> Result<Vec<FileChange>> {
+    let mut changes = Vec::new();
     for (name, bytes) in files {
-        ensure!(mule_xml(&name), "Expected a Mule XML output path: {name}");
         let path = output_path(project, &name)?;
         let metadata = existing_xml_file(&path)?;
         let original = metadata.as_ref().map(|_| fs::read(&path)).transpose()?;
         if original.as_ref() == Some(&bytes) {
             continue;
         }
+        ensure!(replace || original.is_none(), "Cannot generate over existing path: {}", path.display());
+        changes.push(FileChange::new(path, original, bytes));
+    }
+    Ok(changes)
+}
+
+pub(super) fn apply_changes(changes: Vec<FileChange>) -> Result<usize> {
+    let mut updates = Vec::new();
+    for FileChange { path, before: original, after: bytes } in changes {
+        let metadata = existing_xml_file(&path)?;
         let parent = path.parent().context("XML output has no parent directory")?;
         fs::create_dir_all(parent)?;
         let permissions = metadata.map(|metadata| metadata.permissions());
@@ -301,7 +322,7 @@ pub(super) fn update_xml(project: &Path, files: Map<Vec<u8>>) -> Result<usize> {
     for update in updates {
         let result = (|| -> Result<()> {
             let current = existing_xml_file(&update.path)?.map(|_| file_hash(&update.path)).transpose()?;
-            ensure!(current == update.before, "XML changed during generation: {}", update.path.display());
+            ensure!(current == update.before, "File changed during generation: {}", update.path.display());
             if update.before.is_some() {
                 update.replacement.persist(&update.path)?;
             } else {
@@ -313,7 +334,7 @@ pub(super) fn update_xml(project: &Path, files: Map<Vec<u8>>) -> Result<usize> {
             for (path, after, backup) in applied.into_iter().rev() {
                 let rollback = (|| -> Result<()> {
                     ensure!(existing_xml_file(&path)?.is_some() && file_hash(&path)? == after,
-                        "XML changed after generation: {}", path.display());
+                        "File changed after generation: {}", path.display());
                     if let Some(backup) = backup {
                         backup.persist(&path)?;
                     } else {
@@ -539,6 +560,18 @@ pub(super) fn import_registry(project: &Path) -> Result<Registry> {
     let keys = super::models::cache_dependencies(workspace.path(), None)?;
     ensure!(file_hash(&pom)? == before, "POM changed while loading connector models");
     super::models::resolved_registry(keys)
+}
+
+pub(super) fn cached_project_registry(project: &Path) -> Result<Registry> {
+    if let Ok(registry) = super::models::registry(Some(project)) {
+        return Ok(registry);
+    }
+    let pom = fs::read_to_string(project.join("pom.xml"))?;
+    let document = roxmltree::Document::parse(&pom)?;
+    let registry = super::models::builtins();
+    let dependencies = super::import::pom_dependencies(document.root_element(), &registry)
+        .iter().filter_map(super::DependencyReference::pinned).cloned().collect::<Vec<_>>();
+    super::models::overlay_dependencies(registry, &dependencies)
 }
 
 fn stage_config_file(project: Option<&Path>, files: &mut Map<Vec<u8>>, name: &str, contents: &[u8]) -> Result<()> {
@@ -817,27 +850,23 @@ pub(super) fn starter(name: &str) -> Result<(App, Map<Vec<u8>>)> {
     Ok((app, files))
 }
 
-pub(super) fn add_agent_guides(project: &Path, files: &mut Map<Vec<u8>>) -> Result<()> {
-    for (name, content) in [
-        ("AGENT.md", concat!(
-            include_str!("templates/AGENT.md"),
-            "\n",
-            include_str!("../docs/application-checks.md")
-        ).as_bytes()),
-        ("AGENTS.md", concat!(
-            "# Project guidance\n\nRead [AGENT.md](AGENT.md) for this project’s authoring rules. ",
-            "Use the workflow below to validate and generate Mule XML.\n\n",
-            include_str!("../docs/cli.md"),
-        ).as_bytes()),
-    ] {
-        match fs::symlink_metadata(project.join(name)) {
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                files.insert(name.into(), content.to_vec());
-            }
-            Err(error) => return Err(error.into()),
-        }
+pub(super) fn add_agent_guides(project: &Path, filename: &str, files: &mut Map<Vec<u8>>) -> Result<()> {
+    match fs::symlink_metadata(project.join("AGENTS.md")) {
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
     }
+    let mut guide = format!(
+        "# Working on this Mewl project\n\nUse the [Mewl skill](https://github.com/sravannerella/mule-rusty/tree/docs/mewl-check-practices/skills/mewl) for connector lookups and authoring. \
+         Edit `{filename}` for changes to the Mule XML files it manages. Keep external DataWeave in resource files.\n\n\
+         Run `mewl validate --json` and `mewl generate --dry-run --json` from the project root before applying changes with `mewl generate`. \
+         Review the generated diff and run the relevant Maven and MUnit tests for runtime behavior.\n\n\
+         Follow the [Mule application practices](https://github.com/sravannerella/mule-rusty/blob/docs/mewl-check-practices/docs/application-checks.md).\n"
+    );
+    if project.join("AGENT.md").is_file() {
+        guide.push_str("\nAlso follow the existing [project guidance](AGENT.md).\n");
+    }
+    files.insert("AGENTS.md".into(), guide.into_bytes());
     Ok(())
 }
 
@@ -855,7 +884,7 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
             } else {
                 None
             };
-            add_agent_guides(&project, &mut files)?;
+            add_agent_guides(&project, existing.to_string_lossy().as_ref(), &mut files)?;
             write_into(&project, files)?;
             if let Some(output) = update {
                 replace_file(&path, output.as_bytes())?;
@@ -892,7 +921,7 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
             add_environment_config(&mut app, Some(&project), &mut output, b"{}\n")?;
         }
         output.insert(filename.clone(), serde_yaml::to_string(&app)?.into_bytes());
-        add_agent_guides(&project, &mut output)?;
+        add_agent_guides(&project, &filename, &mut output)?;
         write_into(&project, output)?;
         println!("Created {filename}");
         return Ok(());
@@ -912,14 +941,14 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
     }
     let filename = format!("{}.mewl", app.name);
     files.insert(filename.clone(), serde_yaml::to_string(&app)?.into_bytes());
-    add_agent_guides(&project, &mut files)?;
+    add_agent_guides(&project, &filename, &mut files)?;
     write_into(&project, files)?;
     println!("Created {filename}");
     println!("Run mewl generate {filename} to create the Mule project.");
     Ok(())
 }
 
-pub(super) fn generate_snapshot(manifest: Manifest, base: &Path, output: &Path) -> Result<()> {
+pub(super) fn snapshot_files(manifest: Manifest, base: &Path, output: &Path) -> Result<Map<Vec<u8>>> {
     check_snapshot_format(&manifest)?;
     let mut files = super::portable::load(base, manifest.project_files_dir.as_deref(), &manifest.project_files)?;
     ensure!(files.contains_key("pom.xml"), "This snapshot requires its original project. Run mewl generate with --prepared pointing to it.");
@@ -928,9 +957,7 @@ pub(super) fn generate_snapshot(manifest: Manifest, base: &Path, output: &Path) 
         files.insert(name, to_xml(&entry.nodes)?);
     }
     add_project_defaults(None, output, &mut files)?;
-    write_generated(output, files)?;
-    println!("Generated Mule project files in {}", output.display());
-    Ok(())
+    Ok(files)
 }
 
 pub(super) fn resolve_pom(pom: &[u8], assets: &Map<Vec<u8>>) -> Result<(Registry, Vec<u8>)> {
@@ -970,7 +997,9 @@ pub(super) fn merge_pom_dependencies(source: &str, declared: &[super::DeclaredDe
                 if source[range.clone()].contains("${") {
                     let installed = original_model.modules.values().filter_map(|module| module.dependency.as_ref())
                         .find(|entry| entry.group == dependency.group && entry.artifact == dependency.artifact);
-                    if installed.is_none_or(|entry| entry.version == dependency.version) {
+                    let original = existing.children().find(|node| node.has_tag_name("version"))
+                        .and_then(|node| node.text()).and_then(|value| super::import::pom_version(root, value.trim()));
+                    if original.or_else(|| installed.map(|entry| entry.version.as_str())) == Some(dependency.version.as_str()) {
                         continue;
                     }
                 }
@@ -1059,7 +1088,7 @@ pub(super) fn validate_pom(pom: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn update_snapshot(project: &Path, manifest: Manifest) -> Result<usize> {
+pub(super) fn snapshot_updates(project: &Path, manifest: Manifest) -> Result<Map<Vec<u8>>> {
     check_snapshot_format(&manifest)?;
     verify_artifacts(project)?;
     let mut updates = Map::new();
@@ -1071,7 +1100,7 @@ pub(super) fn update_snapshot(project: &Path, manifest: Manifest) -> Result<usiz
         }
         updates.insert(name, to_xml(&snapshot.nodes)?);
     }
-    update_xml(project, updates)
+    Ok(updates)
 }
 
 fn check_snapshot_format(manifest: &Manifest) -> Result<()> {
@@ -1081,7 +1110,12 @@ fn check_snapshot_format(manifest: &Manifest) -> Result<()> {
 }
 
 pub(super) fn restore(project:&Path,input:&Path,output:&Path)->Result<()>{
-    let m:Manifest=load(input)?;
+    let (files, changed) = restore_files(project, load(input)?)?;
+    write_new(output,files)?;
+    println!("Restored {changed} modified XML documents; run mvn clean verify on output.");Ok(())
+}
+
+pub(super) fn restore_files(project: &Path, m: Manifest) -> Result<(Map<Vec<u8>>, usize)> {
     check_snapshot_format(&m)?;
     let mut files=project_files(project)?;
     verify_artifacts(project)?;
@@ -1095,8 +1129,7 @@ pub(super) fn restore(project:&Path,input:&Path,output:&Path)->Result<()>{
         // Unchanged XML is copied byte-for-byte, retaining CDATA and formatting.
         if parse_xml(b)?!=snapshot.nodes { let updated=to_xml(&snapshot.nodes).with_context(||format!("Restore failed: {name}"))?;files.insert(name,updated);changed+=1; }
     }
-    write_new(output,files)?;
-    println!("Restored {changed} modified XML documents; run mvn clean verify on output.");Ok(())
+    Ok((files, changed))
 }
 #[cfg(test)]
 #[path = "../tests/unit/project.rs"]

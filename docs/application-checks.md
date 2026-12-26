@@ -23,6 +23,17 @@ For deterministic checks, read the `.mewl` source and the referenced DataWeave, 
 
 Component labels remain optional. The response and logging rules use the Mule event correlation ID as their value source.
 
+## What to verify at each stage
+
+| Stage | Evidence |
+| --- | --- |
+| `mewl validate` | Component placement, known literal types, resource paths, and APIKit dispatch for contracts Mewl can inspect. Mewl reads local RAML and OAS definitions and explicit flow mappings. A Maven contract can be inspected when a literal `resource::...:zip:...` reference resolves from the local Maven repository. Included resources and unresolved references can limit static coverage. |
+| `mewl generate --dry-run --json` | Review which XML, POM, and resources would change and check for edits to managed XML. |
+| `mewl check --file api-checks.yaml` | Check the API contract against the enabled governance rules. |
+| Maven and MUnit | Exercise APIKit dispatch, DataWeave outputs, property resolution, correlation IDs, failure logging, timeouts, and retry behavior. |
+
+Keep the listener and router in a small entry flow and put business work in endpoint implementation flows. Use connector-specific shared flows for reusable operations. Keep values that vary by environment in property files and load credentials through Secure Configuration Properties. Log safe summaries and the event correlation ID. Use bounded, read-only checks for readiness. Keep retry rules tied to a specific idempotent action and verify that disallowed failures produce a single attempt.
+
 ## DataWeave authoring
 
 Store each Transform output in a separate `.dwl` resource and reference that file from the Mewl component. This applies to payload, attributes, and each variable, including literal values such as HTTP status codes.

@@ -15,8 +15,11 @@ mod batch;
 mod exchange;
 mod import;
 mod lint;
+mod lint_locations;
+mod apikit_lint;
 mod models;
 mod portable;
+mod preflight;
 mod properties;
 mod project;
 mod reference;
@@ -198,6 +201,15 @@ enum Command {
         prepared: Option<PathBuf>,
         #[arg(long, default_value = ".")]
         output: PathBuf,
+        /// Compute and report changes without writing project files or installing dependencies.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print the dry-run file changes as JSON.
+        #[arg(long, requires = "dry_run")]
+        json: bool,
+        /// Overwrite managed XML that has changed since the last generation.
+        #[arg(long)]
+        allow_xml_drift: bool,
     },
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -827,14 +839,12 @@ fn local_resource(base: &Path, name: &str) -> Result<Vec<u8>> {
 fn find_local_resource(base: &Path, name: &str) -> Result<Option<Vec<u8>>> {
     safe_resource_name(name)?;
     let rel = Path::new(name);
+    let base = std::path::absolute(base)?;
     let maven_resources = base
         .ancestors()
         .find(|directory| directory.join("pom.xml").is_file())
         .map(|directory| directory.join("src/main/resources"));
-    for root in [base.join("resources"), base.join("src/main/resources")]
-        .into_iter()
-        .chain(maven_resources)
-    {
+    for root in maven_resources.into_iter().chain([base.join("resources"), base.join("src/main/resources")]) {
         let file = match root.join(rel).canonicalize() {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -873,7 +883,8 @@ impl Node {
             return None;
         };
         let value = self.attrs.get(key)?;
-        (!value.contains("${") && !value.starts_with("#[")).then_some((key, value))
+        (!value.contains("${") && !value.starts_with("#[") && !value.starts_with("resource::"))
+            .then_some((key, value))
     }
 }
 
@@ -1364,7 +1375,7 @@ fn declared_pom(app: &App, assets: &Map<Vec<u8>>) -> Result<Option<Vec<u8>>> {
     }
 }
 
-fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> {
+fn plan_generation(input: &Path, prepared: Option<&Path>, output: &Path, options: preflight::Options) -> Result<Vec<project::FileChange>> {
     let source = prepared.or_else(|| output.join("pom.xml").is_file().then_some(output));
     let project = if let Some(source) = source.filter(|_| output.is_dir()) {
         let output = output.canonicalize()?;
@@ -1374,78 +1385,65 @@ fn generate(input: &Path, prepared: Option<&Path>, output: &Path) -> Result<()> 
     };
     let yaml: serde_yaml::Value = load(input)?;
     if yaml.get("format").is_some() {
-        if let Some(project) = project {
-            let manifest = serde_yaml::from_value(yaml).context("Invalid structural Mule YAML")?;
-            let updated = project::update_snapshot(&project, manifest)?;
-            println!("Updated {updated} Mule XML files in {}", project.display());
-            return Ok(());
-        }
-        if let Some(source) = source {
-            return project::restore(source, input, output);
-        }
-        return project::generate_snapshot(
-            serde_yaml::from_value(yaml).context("Invalid structural Mule YAML")?,
-            input_base(input),
-            output,
-        );
+        let manifest = serde_yaml::from_value(yaml).context("Invalid structural Mule YAML")?;
+        let (files, replace) = if let Some(project) = project {
+            (project::snapshot_updates(&project, manifest)?, true)
+        } else if let Some(source) = source {
+            ensure!(!output.exists(), "Restore output already exists: {}", output.display());
+            (project::restore_files(source, manifest)?.0, false)
+        } else {
+            (project::snapshot_files(manifest, input_base(input), output)?, false)
+        };
+        return project::plan_changes(output, files, replace);
     }
+
     let mut app: App = serde_yaml::from_value(yaml).context("Invalid Mule application YAML")?;
     app.resolve_dependencies()?;
     app.require_pinned_dependencies()?;
-    properties::attach(input, &mut app)?;
-    match project {
-        Some(project) if project::has_mule_xml(&project)? => {
-            let base_registry = project::import_registry(&project)?;
-            let registry = models::overlay_dependencies(base_registry.clone(), &app.pinned_dependencies())?;
-            let references = project::references(&project, input_base(input), &app, &registry)?;
-            lint::check(&mut app, &registry, Some(&references))?;
-            let files = render_application(&app, &registry, Map::new())?;
-            let pom = project.join("pom.xml");
-            let original_pom = fs::read_to_string(&pom)?;
-            let updated_pom = project::merge_pom_dependencies(&original_pom, &app.pinned_dependencies(), &base_registry)?;
-            let mut resources = Map::new();
-            for name in app.resource_names() {
-                let output = format!("src/main/resources/{name}");
-                if !project.join(&output).is_file() {
-                    resources.insert(output, local_resource(input_base(input), name)?);
-                }
-            }
-            properties::copy_environment_files(&app, input_base(input), Some(&project), &mut resources)?;
-            project::write_into(&project, resources)?;
-            let updated = project::update_xml(&project, files)?;
-            if original_pom != updated_pom {
-                project::replace_file(&pom, updated_pom.as_bytes())?;
-            }
-            println!("Updated {updated} Mule XML files in {}", project.display());
-            return Ok(());
-        }
-        _ => {}
-    }
+    let property = preflight::prepare_properties(input, &mut app)?;
+    let existing = match project.as_deref() {
+        Some(root) if project::has_mule_xml(root)? => Some(root),
+        _ => None,
+    };
     let assets = app.assets(input_base(input))?;
-    let pom = match source {
-        Some(project) => Some(fs::read(project.join("pom.xml"))?),
-        None => declared_pom(&app, &assets)?,
-    };
-    let (registry, receipt) = match (source, &pom) {
-        (None, Some(pom)) => {
-            let (registry, receipt) = project::resolve_pom(pom, &assets)?;
-            (registry, Some(receipt))
+    let pom = source.map(|root| fs::read(root.join("pom.xml"))).transpose()?
+        .or(declared_pom(&app, &assets)?);
+
+    let missing = models::missing_dependencies(&app)?;
+    if options.dry_run && !missing.is_empty() {
+        bail!("Connector dependencies are missing from the cache. Run mewl install {}.", input.display());
+    }
+    let mut receipt = None;
+    let registry = if !options.dry_run && (!missing.is_empty() || source.is_none() && assets.contains_key("pom.xml")) {
+        let pom = pom.as_ref().context("Missing Maven POM")?;
+        let effective = if let Some(source) = source {
+            project::merge_pom_dependencies(std::str::from_utf8(pom)?, &app.pinned_dependencies(), &project::cached_project_registry(source)?)?.into_bytes()
+        } else { pom.clone() };
+        let (registry, cached) = project::resolve_pom(&effective, &assets)?;
+        if source.is_none() {
+            receipt = Some(cached);
         }
-        _ => (models::registry_for_dependencies(source, &app.pinned_dependencies())?, None),
+        registry
+    } else {
+        preflight::registry(source, &app)?
     };
-    let mut files = lint::checked_compile(&mut app, &registry, input_base(input))?;
-    let pom = match pom {
-        Some(pom) => pom,
-        None => starter_pom(&app, &registry, &files)?.into_bytes(),
+    let mut files = preflight::check(input, &mut app, &registry, existing, property.as_ref())?;
+    let pom = match (pom, source) {
+        (Some(pom), Some(source)) => {
+            let base = project::cached_project_registry(source)?;
+            project::merge_pom_dependencies(std::str::from_utf8(&pom)?, &app.pinned_dependencies(), &base)?.into_bytes()
+        }
+        (Some(pom), None) => pom,
+        (None, _) => starter_pom(&app, &registry, &files)?.into_bytes(),
     };
     files.insert("pom.xml".into(), pom);
-    project::add_project_defaults(source, output, &mut files)?;
+    if existing.is_none() {
+        project::add_project_defaults(source, output, &mut files)?;
+    }
     if let Some(receipt) = receipt {
         files.insert(project::RECEIPT.into(), receipt);
     }
-    project::write_generated(output, files)?;
-    println!("Generated Mule project files in {}", output.display());
-    Ok(())
+    preflight::application_changes(output, files, property, project.is_some(), options)
 }
 
 fn install(input: &Path, stdin: bool) -> Result<()> {
@@ -1460,9 +1458,13 @@ fn install(input: &Path, stdin: bool) -> Result<()> {
     let has_exported_pom = assets.contains_key("pom.xml");
     let project = input_project(input);
     if let Some(project) = &project {
-        project::prepare(project)?;
-    } else if let Some(pom) = declared_pom(&app, &assets)? {
-        project::resolve_pom(&pom, &assets)?;
+        if models::registry(Some(project)).is_err() {
+            project::prepare(project)?;
+        }
+    } else if has_exported_pom || !models::missing_dependencies(&app)?.is_empty() {
+        if let Some(pom) = declared_pom(&app, &assets)? {
+            project::resolve_pom(&pom, &assets)?;
+        }
     }
     if project.is_some() || has_exported_pom {
         let dependencies = models::missing_dependencies(&app)?.into_iter()
@@ -1568,12 +1570,25 @@ fn main() -> Result<()> {
             output,
         } => project::restore(&project, &input, &output),
         Command::Inspect { jar, cache } => inspect(&jar, &cache),
-        Command::Emit { input, project } => generate(&input, Some(&project), &project),
-        Command::Generate { input, projects, prepared, output } => {
-            if projects.is_empty() {
-                generate(&document_input(input, false)?, prepared.as_deref(), &output)
+        Command::Emit { input, project } => {
+            let options = preflight::Options::default();
+            let changes = preflight::finish(plan_generation(&input, Some(&project), &project, options)?, options)?;
+            preflight::report(&changes, false, false)
+        },
+        Command::Generate { input, projects, prepared, output, dry_run, json, allow_xml_drift } => {
+            let options = preflight::Options { dry_run, allow_xml_drift };
+            let result = if projects.is_empty() {
+                plan_generation(&document_input(input, false)?, prepared.as_deref(), &output, options)
             } else {
-                batch::generate(&projects, &output)
+                batch::plan_generation(&projects, &output, options)
+            };
+            match result.and_then(|changes| preflight::finish(changes, options)) {
+                Ok(changes) => preflight::report(&changes, json, dry_run),
+                Err(error) if json => {
+                    println!("{}", serde_json::json!({ "error": format!("{error:#}") }));
+                    std::process::exit(1);
+                }
+                Err(error) => Err(error),
             }
         }
     }

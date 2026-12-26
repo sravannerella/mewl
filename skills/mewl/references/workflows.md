@@ -23,7 +23,7 @@ mewl syntax routers
 mewl syntax transform
 ```
 
-Use `--module` with `--search` or `--role` to find a component. Then use `--component` for one qualified name. Repeat `--child` to follow a nested path. Use `--parameters` when you only need fields. If the JAR requires credentials, use the documentation for research and report that the model still needs installation. Use `mewl nicknames --json` to see saved mappings. Avoid parsing the entire model when a targeted query is available.
+Use `--module` with `--search` or `--role` to find a component. Then use `--component` for one qualified name. Repeat `--child` to follow a nested path. Use `--parameters` when you only need fields. Reserve `model --full` for tools that consume the full registry. If the JAR requires credentials, use the documentation for research and report that the model still needs installation. Use `mewl nicknames --json` to see saved mappings.
 
 ## Create or update an application
 
@@ -31,6 +31,7 @@ Use `--module` with `--search` or `--role` to find a component. Then use `--comp
 mewl . --name order-api --with-config --with-api RAML
 mewl install order-api.mewl
 mewl validate order-api.mewl --json
+mewl generate order-api.mewl --dry-run --json
 mewl generate order-api.mewl
 ```
 
@@ -46,7 +47,7 @@ For APIKit dispatch, read `mewl syntax apikit` and inspect the actual contract b
 | API contract | If the project has an API rules policy, run `mewl check --file api-checks.yaml --json` for per-rule Pass, Fail, and Skip results. |
 | Mule execution | Run the project’s Maven and MUnit checks where available. Review route dispatch, response mapping, property resolution, logs, and retries using test evidence. |
 
-Use the full application policy from the project’s `AGENT.md` or from `docs/application-checks.md` in the Mewl repository. In particular:
+Follow the project’s `AGENTS.md`, any existing project policy, and the [Mewl application practices](https://github.com/sravannerella/mule-rusty/blob/docs/mewl-check-practices/docs/application-checks.md). In particular:
 
 - Every application, including scheduler and batch apps, needs the documented health endpoint. Use bounded read-only Scatter-Gather probes when health depends on multiple upstream connectors. Return safe summaries with status, message, correlation ID, and the Mule timestamp.
 - Add START and END logging to source flows, including failure coverage. Redact secrets and sensitive payload fields. Use the documented success and error envelopes for business endpoints.

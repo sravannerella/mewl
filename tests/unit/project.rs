@@ -38,41 +38,22 @@ fn rejects_doctype_and_path_escape(){
 }
 
 #[test]
-fn init_embeds_application_rules_and_preserves_existing_agent_guidance() {
+fn init_writes_one_short_guide_and_preserves_existing_instructions() {
     let directory = tempfile::tempdir().unwrap();
-    init(directory.path(), Some("orders"), false, &[], None).unwrap();
-    let path = directory.path().join("AGENT.md");
+    let root = directory.path();
+    init(root, Some("orders"), false, &[], None).unwrap();
+    let path = root.join("AGENTS.md");
     let guide = fs::read_to_string(&path).unwrap();
-    for rule in 1..=14 {
-        assert!(
-            guide.contains(&format!("APP-{rule:02}")),
-            "missing APP-{rule:02}"
-        );
-    }
-    for phrase in [
-        "reconcile drift before generating",
-        "small XML edit",
-        "external DataWeave script",
-        "read-only probe per required dependency",
-        "HTTP 504",
-        "${secure::property.name}",
-    ] {
-        assert!(guide.contains(phrase), "missing {phrase}");
-    }
-    assert_eq!(
-        fs::read_to_string(directory.path().join("AGENTS.md"))
-            .unwrap()
-            .matches("[AGENT.md](AGENT.md)")
-            .count(),
-        1
-    );
-
+    assert!(guide.contains("orders.mewl"));
+    assert!(guide.contains("Mewl skill"));
+    assert!(guide.contains("mewl generate --dry-run --json"));
+    assert!(guide.split_whitespace().count() < 150);
+    assert!(!root.join("AGENT.md").exists());
     fs::write(&path, "Project-specific instructions").unwrap();
-    init(directory.path(), Some("orders"), false, &[], None).unwrap();
-    assert_eq!(
-        fs::read_to_string(path).unwrap(),
-        "Project-specific instructions"
-    );
+    fs::write(root.join("AGENT.md"), "Legacy project instructions").unwrap();
+    init(root, Some("orders"), false, &[], None).unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), "Project-specific instructions");
+    assert_eq!(fs::read_to_string(root.join("AGENT.md")).unwrap(), "Legacy project instructions");
 }
 
 #[test]
@@ -227,5 +208,36 @@ fn multi_probe_sample_uses_bounded_read_only_routes_with_fallback() {
         include_str!("../../sample/multi-probe/resources/dw/health-down.dwl"),
     ] {
         assert!(script.contains("timestamp: now()"));
+    }
+}
+
+#[test]
+fn a_conflicting_write_rolls_back_earlier_planned_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let first = directory.path().join("first.xml");
+    let second = directory.path().join("pom.xml");
+    fs::write(&first, "old xml").unwrap();
+    fs::write(&second, "concurrent edit").unwrap();
+    let result = apply_changes(vec![
+        FileChange::new(first.clone(), Some(b"old xml".to_vec()), b"new xml".to_vec()),
+        FileChange::new(second.clone(), Some(b"old pom".to_vec()), b"new pom".to_vec()),
+    ]);
+    assert!(result.is_err());
+    assert_eq!(fs::read_to_string(first).unwrap(), "old xml");
+    assert_eq!(fs::read_to_string(second).unwrap(), "concurrent edit");
+}
+
+#[test]
+fn pom_merge_keeps_an_unchanged_property_pin_and_applies_an_exact_override() {
+    let pom = "<project><properties><http.version>1.10.2</http.version></properties><dependencies><dependency><groupId>org.mule.connectors</groupId><artifactId>mule-http-connector</artifactId><version>${http.version}</version><classifier>mule-plugin</classifier></dependency></dependencies></project>";
+    let registry = super::super::models::builtins();
+    for version in ["1.10.2", "1.10.3"] {
+        let app: App = serde_yaml::from_str(&format!("name: demo\ngroup: com.example\nversion: '1.0.0'\ndependencies: [org.mule.connectors:mule-http-connector:{version}]")).unwrap();
+        let merged = merge_pom_dependencies(pom, &app.pinned_dependencies(), &registry).unwrap();
+        if version == "1.10.2" {
+            assert_eq!(merged, pom);
+        } else {
+            assert!(merged.contains("<version>1.10.3</version>"));
+        }
     }
 }

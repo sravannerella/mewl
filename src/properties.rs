@@ -143,7 +143,14 @@ fn keep_environment_properties(app: &App, base: &Path, keys: &mut BTreeSet<Strin
     Ok(())
 }
 
-pub(super) fn sync(input: &Path, app: &App) -> Result<Option<PathBuf>> {
+pub(super) struct PropertyFile {
+    pub resource: String,
+    pub path: PathBuf,
+    pub original: Option<Vec<u8>>,
+    pub updated: Option<Vec<u8>>,
+}
+
+pub(super) fn plan(input: &Path, app: &App) -> Result<Option<PropertyFile>> {
     let mut keys = BTreeSet::new();
     collect(&serde_yaml::to_value(app)?, &mut keys);
     let base = input_base(input);
@@ -180,29 +187,27 @@ pub(super) fn sync(input: &Path, app: &App) -> Result<Option<PathBuf>> {
     for key in &keys {
         changed |= add(&mut mapping, key, key)?;
     }
-    if changed {
-        let bytes = serde_yaml::to_string(&mapping)?.into_bytes();
-        if original.is_some() {
-            project::replace_file(&path, &bytes)?;
-        } else {
-            let relative = path.strip_prefix(if path.starts_with(base) { base } else { project_root.as_deref().unwrap_or(base) })?;
-            let root = if path.starts_with(base) { base } else { project_root.as_deref().unwrap_or(base) };
-            project::write_into(root, super::Map::from([(relative.to_string_lossy().into_owned(), bytes)]))?;
-        }
-        println!("Updated {}", path.display());
-    }
-    ensure!(path.is_file(), "Expected a property file at {}", path.display());
-    Ok(Some(PathBuf::from(resource)))
+    let root = if path.starts_with(base) { base } else { project_root.as_deref().unwrap_or(base) };
+    project::output_path(root, path.strip_prefix(root)?.to_str().context("Invalid config path")?)?;
+    let updated = changed.then(|| serde_yaml::to_string(&mapping).map(String::into_bytes)).transpose()?;
+    Ok(Some(PropertyFile { resource: resource.into(), path, original: original.map(String::into_bytes), updated }))
 }
 
-pub(super) fn attach(input: &Path, app: &mut App) -> Result<()> {
-    let Some(resource) = sync(input, app)? else { return Ok(()) };
-    let resource = resource.to_string_lossy();
+pub(super) fn sync(input: &Path, app: &App) -> Result<Option<PathBuf>> {
+    let Some(file) = plan(input, app)? else { return Ok(None) };
+    if let Some(bytes) = file.updated {
+        project::apply_changes(vec![project::FileChange::new(file.path.clone(), file.original, bytes)])?;
+        println!("Updated {}", file.path.display());
+    }
+    Ok(Some(PathBuf::from(file.resource)))
+}
+
+pub(super) fn attach(input: &Path, app: &mut App, resource: &str) -> Result<()> {
     if !app.configuration_nodes().any(|node| {
-        matches!(node.component.as_str(), "core:configuration-properties" | "configuration-properties") && node.attrs.get("file").is_some_and(|file| file == &resource)
+        node.is_regular_properties() && node.attrs.get("file").is_some_and(|file| file == resource)
     }) {
         let node = super::authoring::lower("core:configuration-properties".into(), super::Map::from([
-            ("file".into(), Value::String(resource.into_owned()))
+            ("file".into(), Value::String(resource.into()))
         ]))?;
         if super::input_project(input).is_some() {
             if let Some(file) = app.files.first_mut() {

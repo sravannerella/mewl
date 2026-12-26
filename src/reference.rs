@@ -49,6 +49,9 @@ pub(super) struct ModelArgs {
     /// Print only the selected component's parameter names and metadata.
     #[arg(long, requires = "component")]
     parameters: bool,
+    /// Include the full registry or recursively expanded component details.
+    #[arg(long, conflicts_with_all = ["module", "search", "role", "parameters"])]
+    full: bool,
 }
 
 #[derive(Deserialize)]
@@ -65,7 +68,7 @@ pub(super) fn model(args: ModelArgs) -> Result<()> {
         Some(load(file)?)
     } else if args.stdin {
         let parsed = serde_yaml::from_reader(std::io::stdin().lock());
-        if filtered {
+        if !args.full {
             Some(parsed.context("Invalid model input on stdin")?)
         } else {
             // The editor also requests the full model while declarations are incomplete.
@@ -81,26 +84,20 @@ pub(super) fn model(args: ModelArgs) -> Result<()> {
             match reference {
                 DependencyReference::Pinned(dependency) => dependencies.push(dependency),
                 DependencyReference::Nickname(name) => {
-                    let resolved = models::resolve_reference(&name)?;
-                    if filtered {
-                        ensure!(resolved.is_some(), "Unknown connector nickname `{name}`. Supply a pinned coordinate or run mewl remember.");
-                    }
-                    dependencies.extend(resolved);
+                    dependencies.extend(models::resolve_reference(&name)?);
                 }
             }
         }
     }
-    let mut registry = if scoped {
-        models::registry_for_dependencies(project.as_deref(), &dependencies)?
+    let prefixes: Vec<_> = args.module.as_deref().into_iter().chain(
+        args.component.iter().chain(&args.child).filter_map(|component| super::split(component).ok().map(|(prefix, _)| prefix))
+    ).collect();
+    let builtin = !prefixes.is_empty() && prefixes.iter().all(|prefix| models::builtins().modules.contains_key(*prefix));
+    let registry = if builtin {
+        models::builtins()
     } else {
-        models::registry(project.as_deref())?
+        models::lookup_registry(project.as_deref(), scoped.then_some(&dependencies), (!prefixes.is_empty()).then_some(&prefixes))?
     };
-    if scoped && filtered {
-        registry.modules.retain(|_, module| module.dependency.as_ref().is_none_or(|identity| {
-            dependencies.iter().any(|dep| dep.group == identity.group && dep.artifact == identity.artifact && dep.version == identity.version)
-                || (dependencies.is_empty() && project.is_some())
-        }));
-    }
     if let Some(component) = args.component {
         let (prefix, name) = super::split(&component).context("Use --component with a qualified name such as core:logger")?;
         let mut rule = super::rule(&registry, &component)
@@ -121,8 +118,15 @@ pub(super) fn model(args: ModelArgs) -> Result<()> {
                 "optional": rule.optional,
                 "parameters": rule.parameters,
             })
-        } else {
+        } else if args.full {
             serde_json::to_value(rule)?
+        } else {
+            serde_json::json!({
+                "role": rule.role, "required": rule.required, "optional": rule.optional,
+                "parameters": rule.parameters, "children": rule.children,
+                "required_children": rule.required_children, "allowed_config_types": rule.allowed_config_types,
+                "allows_text": rule.allows_text
+            })
         };
         detail["component"] = selected.into();
         if !args.child.is_empty() {
@@ -163,8 +167,12 @@ pub(super) fn model(args: ModelArgs) -> Result<()> {
             }
         }
         ensure!(matched, "No components match the requested filters.");
-    } else {
+    } else if args.full {
         println!("{}", serde_json::to_string(&registry)?);
+    } else {
+        for (prefix, module) in &registry.modules {
+            println!("{prefix}\t{} components", module.components.len());
+        }
     }
     Ok(())
 }

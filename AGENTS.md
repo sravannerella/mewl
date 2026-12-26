@@ -25,8 +25,8 @@ Use `when` and `otherwise` on Choice, `routes` on Scatter-Gather and First Succe
 Use the [local syntax guide](docs/syntax.md) or `mewl syntax` for the authoring format. Use the [CLI reference](docs/cli.md) for all subcommands, their arguments, and when to run them. Check the installed version with `mewl --version` and use `mewl help <command>` for exact flags.
 
 1. Run `mewl . --name order-api` for a fresh project. Add `--with-config` when the starter needs `resources/config/common.yaml`.
-2. Run `mewl install order-api.mewl` when connector versions change. Use `mewl model --project .` to inspect a prepared project or `mewl model --stdin < order-api.mewl` to look up cached versions declared by the document. Use `mewl model --file order-api.mewl --module http --role config` to list configuration components, and `--component http:listener-config` for the full details. Use `--child <qualified-name> --parameters` with `--component` to inspect a nested connection’s attributes directly.
-3. Run `mewl validate order-api.mewl --json` and fix diagnostics before running `mewl generate order-api.mewl`.
+2. Run `mewl install order-api.mewl` when required connector models are missing. Use `mewl model --file order-api.mewl --module http --role config` to list configurations, then use `--component http:listener-config` for one component. Use `--child <qualified-name> --parameters` for nested attributes.
+3. Run `mewl validate order-api.mewl --json`, fix diagnostics, and preview planned changes with `mewl generate order-api.mewl --dry-run --json` before generating.
 4. Review the generated XML paths and dependency versions. Keep unrelated project files outside the change.
 
 For repository work, update the shared authoring schema in `vscode/mewl-schema.json` when changing Mewl syntax, IntelliSense, or hover help. Exclude generated `target/` and `node_modules/` directories from commits.

@@ -179,7 +179,7 @@ fn ee_catalog() -> &'static CoreCatalog {
     })
 }
 
-fn builtins() -> Registry {
+pub(super) fn builtins() -> Registry {
     let rule = |role, required: &[&str], optional: &[&str], children: &[&str]| Rule {
         role,
         required: required.iter().map(|s| s.to_string()).collect(),
@@ -356,6 +356,10 @@ fn builtins() -> Registry {
 }
 
 pub(super) fn registry(project: Option<&Path>) -> Result<Registry> {
+    registry_filtered(project, None)
+}
+
+fn registry_filtered(project: Option<&Path>, prefixes: Option<&[&str]>) -> Result<Registry> {
     let db = database(&home()?)?;
     let keys = match project {
         Some(project) => super::project::prepared_models(project)?,
@@ -374,16 +378,26 @@ pub(super) fn registry(project: Option<&Path>) -> Result<Registry> {
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         }
     };
-    registry_from_keys(&db, keys)
+    registry_from_keys(&db, keys, prefixes)
 }
 
 pub(super) fn resolved_registry(keys: Vec<ModelKey>) -> Result<Registry> {
-    registry_from_keys(&database(&home()?)?, keys)
+    registry_from_keys(&database(&home()?)?, keys, None)
 }
 
-fn registry_from_keys(db: &Connection, keys: Vec<ModelKey>) -> Result<Registry> {
+fn registry_from_keys(db: &Connection, keys: Vec<ModelKey>, prefixes: Option<&[&str]>) -> Result<Registry> {
     let mut registry = builtins();
     for key in keys {
+        if let Some(prefixes) = prefixes {
+            let prefix: Option<String> = db.query_row(
+                "SELECT prefix FROM models WHERE format=? AND group_id=? AND artifact=? AND version=? AND sha=?",
+                params![MODEL_FORMAT, key.group, key.artifact, key.version, key.sha],
+                |row| row.get(0),
+            ).optional()?;
+            if !prefix.as_deref().is_some_and(|prefix| prefixes.contains(&prefix)) {
+                continue;
+            }
+        }
         let (prefix, module) = cached(db, &key)?.with_context(|| {
             format!(
                 "Missing model for {}:{}:{}. Run mewl install again.",
@@ -404,15 +418,32 @@ pub(super) fn registry_for_dependencies(
     dependencies: &[super::DeclaredDependency],
 ) -> Result<Registry> {
     let registry = match registry(project) {
-        Err(_) if project.is_some() => registry(None)?,
+        Err(_) if project.is_some() => builtins(),
         result => result?,
     };
     overlay_dependencies(registry, dependencies)
 }
 
+pub(super) fn lookup_registry(project: Option<&Path>, dependencies: Option<&[super::DeclaredDependency]>, prefixes: Option<&[&str]>) -> Result<Registry> {
+    if let Some(dependencies) = dependencies {
+        let base = project.and_then(|path| registry_filtered(Some(path), prefixes).ok()).unwrap_or_else(builtins);
+        overlay_filtered(base, dependencies, prefixes)
+    } else {
+        registry_filtered(project, prefixes)
+    }
+}
+
 pub(super) fn overlay_dependencies(
+    registry: Registry,
+    dependencies: &[super::DeclaredDependency],
+) -> Result<Registry> {
+    overlay_filtered(registry, dependencies, None)
+}
+
+fn overlay_filtered(
     mut registry: Registry,
     dependencies: &[super::DeclaredDependency],
+    prefixes: Option<&[&str]>,
 ) -> Result<Registry> {
     if dependencies.is_empty() {
         return Ok(registry);
@@ -435,19 +466,20 @@ pub(super) fn overlay_dependencies(
         registry
             .modules
             .retain(|_, module| !module.dependency.as_ref().is_some_and(same_artifact));
-        let sha: Option<String> = db.query_row(
-            "SELECT sha FROM models WHERE format=? AND group_id=? AND artifact=? AND version=? ORDER BY sha LIMIT 1",
+        let metadata: Option<(String, String)> = db.query_row(
+            "SELECT sha, prefix FROM models WHERE format=? AND group_id=? AND artifact=? AND version=? ORDER BY sha LIMIT 1",
             params![MODEL_FORMAT, dependency.group, dependency.artifact, dependency.version],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?;
-        if let Some(sha) = sha {
+        if let Some((sha, prefix)) = metadata.filter(|(_, prefix)| prefixes.is_none_or(|list| list.contains(&prefix.as_str()))) {
             let key = ModelKey {
                 group: dependency.group.clone(),
                 artifact: dependency.artifact.clone(),
                 version: dependency.version.clone(),
                 sha,
             };
-            if let Some((prefix, module)) = cached(&db, &key)? {
+            if let Some((_, module)) = cached(&db, &key)? {
+                ensure!(!registry.modules.contains_key(&prefix), "Multiple models use the connector prefix {prefix}");
                 registry.modules.insert(prefix, module);
             }
         }

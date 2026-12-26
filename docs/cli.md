@@ -19,8 +19,9 @@ Use `mewl check --file api-checks.yaml` to check RAML or OpenAPI against pinned 
 | `mewl . --with-config --with-deps secure-properties:1.3.1` | Run from an existing Mule project. Import or reuse its `.mewl` file, add dependency declarations, and create missing regular and secure environment files. Run `mewl install` and `mewl generate` to apply the changes to the project. |
 | `mewl . --output projects --project "api with http" --project "worker=jobs/worker"` | Start multiple projects. Repeat `--project` using `NAME[=PATH][ with CONNECTOR[,CONNECTOR...]]`. |
 | `mewl plan order-api.mewl --output staging` | Write a starter POM independently of Mule XML generation. |
-| `mewl validate order-api.mewl --json` | Check the authoring file and print machine-readable diagnostics. Add `--project <dir>` to use prepared project context. Use `--stdin` with the logical input path to validate unsaved content. |
+| `mewl validate order-api.mewl --json` | Check the authoring file, literal types, resources, and supported APIKit wiring. Add `--project <dir>` to use Maven project context. Use `--stdin` with the logical input path to validate unsaved content. |
 | `mewl generate order-api.mewl` | Generate or update the project. Run it from the Mule project root for in-place updates. Use `--output <dir>` for another destination and `--prepared <project-dir>` to use an existing Maven project as the source. |
+| `mewl generate order-api.mewl --dry-run --json` | Preview file creations and updates without writing project files or running Maven. Run `mewl install` first when the required dependency models are missing. Omit `--json` for text output. |
 | `mewl generate --output projects --project api --project worker=jobs/worker` | Generate the initialized projects under a shared directory. |
 | `mewl sync-properties order-api.mewl` | Add missing property references as blank keys in `common.yaml`. Review the file after synchronization. |
 
@@ -36,13 +37,15 @@ Use `mewl check --file api-checks.yaml` to check RAML or OpenAPI against pinned 
 | `mewl syntax on_error` | Read the bundled example for flow and Try error handlers. Run `mewl syntax` for the whole authoring guide. |
 | `mewl model --file order-api.mewl --module http --search listener` | List matching components. Use `--role config` to filter by role or `--component http:listener` to get one component’s metadata. |
 | `mewl model --file salesforce-sapi.mewl --component salesforce:sfdc-config --child salesforce:basic-connection --parameters` | Read the parameters for a nested connection in its parent context. Repeat `--child` for a deeper path. Use `--parameters` with any `--component` for just its parameter metadata. |
-| `mewl model --stdin < order-api.mewl` | Read cached models for the exact versions declared in the input. Run `mewl model --project .` to read models from a prepared Maven project, or `mewl model` for the locally selected models. |
+| `mewl model --file order-api.mewl` | List the built-in and project connector modules. Add `--full` to export the recursive JSON registry for tooling. Use `--full` with `--component` for recursive details on one component. |
 | `mewl inspect connector.jar --cache .mewl/cache` | Inspect a local connector JAR and write its scan report to a cache directory. |
 | `mewl remember my-http org.mule.connectors:mule-http-connector:1.10.3` | Save or update a nickname for a pinned Maven coordinate in the local cache. |
 | `mewl nicknames --json` | List saved nicknames and their Maven coordinates. Omit `--json` for text output. |
 | `mewl forget my-http` | Remove a saved nickname. |
 
 Search uses the public Exchange Graph API and requires internet access. Run `mewl search` to browse, `mewl search salesforce --limit 5 --offset 5` to view another page, or add `--json` for the same connector results as a JSON array. Results include Maven coordinates, Exchange links, and the minimum Mule version when available. Choose a version compatible with your project before adding it. [Exchange Graph API documentation](https://docs.mulesoft.com/exchange/to-search-with-graph-api)
+
+Successful shorthand generation records the hashes of managed XML in `target/mewl-generated-xml.json`. Later previews and generation flag edits that would be overwritten. Reconcile the `.mewl` source first. Use `--allow-xml-drift` when you intend to replace the edits. The first generation establishes the baseline.
 
 ## Export, restore, and maintain
 

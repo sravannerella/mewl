@@ -141,7 +141,7 @@ pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common:
         let yaml = serde_yaml::to_string(&app)?.into_bytes();
         let input = directory.join(&filename);
         let mut guides = Map::new();
-        project::add_agent_guides(&directory, &mut guides)?;
+        project::add_agent_guides(&directory, &filename, &mut guides)?;
         if input.is_file() && fs::read(&input)? == yaml {
             if !guides.is_empty() {
                 starters.push((directory, None, guides));
@@ -170,7 +170,7 @@ pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common:
     Ok(())
 }
 
-pub(super) fn generate(arguments: &[String], root: &Path) -> Result<()> {
+pub(super) fn plan_generation(arguments: &[String], root: &Path, options: super::preflight::Options) -> Result<Vec<project::FileChange>> {
     let mut inputs = Vec::new();
     for project in parse_projects(arguments, root, false)? {
         ensure!(
@@ -185,6 +185,7 @@ pub(super) fn generate(arguments: &[String], root: &Path) -> Result<()> {
 
     // Bound the number of JVMs while independent projects resolve Maven artifacts.
     let mut failures = Vec::new();
+    let mut changes = Vec::new();
     for chunk in inputs.chunks(3) {
         thread::scope(|scope| {
             let workers: Vec<_> = chunk
@@ -192,13 +193,13 @@ pub(super) fn generate(arguments: &[String], root: &Path) -> Result<()> {
                 .map(|(input, directory)| {
                     (
                         directory,
-                        scope.spawn(move || super::generate(input, None, directory)),
+                        scope.spawn(move || super::plan_generation(input, None, directory, options)),
                     )
                 })
                 .collect();
             for (directory, worker) in workers {
                 match worker.join() {
-                    Ok(Ok(())) => {}
+                    Ok(Ok(files)) => changes.extend(files),
                     Ok(Err(error)) => failures.push(format!("{}: {error:#}", directory.display())),
                     Err(_) => {
                         failures.push(format!("{}: generation worker failed", directory.display()))
@@ -210,5 +211,5 @@ pub(super) fn generate(arguments: &[String], root: &Path) -> Result<()> {
     if !failures.is_empty() {
         bail!("Batch generation failed for:\n{}", failures.join("\n"));
     }
-    Ok(())
+    Ok(changes)
 }
