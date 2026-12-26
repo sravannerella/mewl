@@ -29,6 +29,7 @@ Use `mewl check --file api-checks.yaml` to check RAML or OpenAPI against pinned 
 | Command | When to use it |
 | --- | --- |
 | `mewl search amazon s3` | Find Mule 4 connectors and modules in public Anypoint Exchange. Copy a pinned coordinate into `dependencies` or save it with `mewl remember`. |
+| `mewl resolve salesforce` | Print an exact Maven coordinate using a saved nickname or an unambiguous cached connector. Use `mewl resolve salesforce:12.1.3` to request a specific version. Resolution is offline. |
 | `mewl add-deps http:1.10.3,vm order-api.mewl` | Add or update dependency declarations using nicknames, explicit versions, or full Maven coordinates. |
 | `mewl install order-api.mewl` | Download declared dependencies and cache connector models. The alias `fetch-all` behaves the same. Use `--stdin` with the logical input path to install from unsaved content. |
 | `mewl prepare .` | Resolve dependencies from a Maven project directory and record its connector models. Pass a `.mewl` file to install from its declarations. With no argument, Mewl uses the authoring file if present. |

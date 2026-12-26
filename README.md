@@ -34,6 +34,7 @@ The starter serves `GET /api/v1/health` on port 8081. Add `--with-config` for sh
 | Goal | Command |
 | --- | --- |
 | Find Mule 4 connectors and Maven coordinates in public Anypoint Exchange | `mewl search amazon s3` |
+| Find a connector version in saved nicknames or the local model cache | `mewl resolve salesforce` |
 | Import an existing Mule project | `mewl .` |
 | Add environment configuration and a dependency to an existing project | `mewl . --with-config --with-deps secure-properties:1.3.1` |
 | Add a connector dependency | `mewl add-deps http:1.10.3 order-api.mewl` |
@@ -47,6 +48,8 @@ The starter serves `GET /api/v1/health` on port 8081. Add `--with-config` for sh
 Run `mewl .` beside an existing `pom.xml` and `src/main/mule` to import supported flows. Edit the resulting `.mewl` file, then run `mewl generate` in the same directory to update the listed XML files. Initialization adds `AGENT.md` for project authoring rules and `AGENTS.md` for the agent workflow and command reference.
 
 For all commands, including batch initialization, connector nicknames, snapshots, and restore, see the [CLI reference](docs/cli.md).
+
+Use `mewl resolve` to reuse a local version. For a new connector or an explicit upgrade, check the supported versions and Maven coordinates in the catalog. The GitHub docs provide connector details and links to release notes without an Anypoint account. [MuleSoft connector docs](https://github.com/mulesoft/docs-connectors) · [Version selection workflow](skills/mewl/references/workflows.md#choose-a-connector-version)
 
 ## VS Code
 

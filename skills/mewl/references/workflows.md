@@ -2,12 +2,19 @@
 
 These examples use `order-api.mewl`. Substitute the real project file and connector names. The commands run from the Mule project root.
 
+## Choose a connector version
+
+1. **An exact version was requested.** Use that version. `mewl resolve <nickname>:<version>` reuses the connector identity with the requested version. An exact `group:artifact:version` can go directly into `dependencies`. Check its runtime and Java requirements if they matter to the change.
+2. **The request says “latest.”** Look up the newest stable release for the exact Mule 4 connector in its official release notes. Confirm the full published patch version and compatibility with the project. If the newest release requires a runtime or Java upgrade, report that dependency before changing the pin. Update the project declaration to the verified literal coordinate and check the generated POM. Preserve a saved global nickname unless the user also asks to change it.
+3. **No version was requested.** Reuse the project’s pinned version from `.mewl` or the POM. For a new dependency, run `mewl resolve <connector>` to look up its saved nickname or cached model offline. A saved nickname takes precedence over the cache. If the local match is missing or ambiguous, look up the connector in the catalog or docs.
+
+When Anypoint credentials are unavailable, use the [MuleSoft GitHub connector docs](https://github.com/mulesoft/docs-connectors). Open the connector’s version directory and read `antora.yml` for its Exchange group ID, asset ID, minimum runtime, and link to its release notes. A directory such as `12.1/` identifies a minor series. Follow the release-notes link or find the connector’s Maven installation page to confirm the exact patch release. If the docs give only a minor series, report the gap and retain any existing pin until the full version is confirmed. For public Exchange metadata, `mewl search amazon s3 --json` also works anonymously.
+
 ## Inspect a connector before authoring
 
-To discover a connector, run `mewl search amazon s3 --json`. Choose a compatible pinned coordinate from Exchange and add it to `dependencies`. A project that already uses the connector should keep its pinned version unless the task calls for an upgrade.
+Try these local model queries first. Run `mewl install order-api.mewl` if a needed connector model is missing or its pin changed.
 
 ```sh
-mewl install order-api.mewl
 mewl model --file order-api.mewl --module http --search listener
 mewl model --file order-api.mewl --module http --role config
 mewl model --file order-api.mewl --component http:listener-config --child http:listener-connection --parameters
@@ -16,7 +23,7 @@ mewl syntax routers
 mewl syntax transform
 ```
 
-Use `--module` with `--search` or `--role` to find a component. Then use `--component` for one qualified name. Repeat `--child` to follow a nested path. Use `--parameters` when you only need fields. If a connector is unresolved, check its Maven coordinate or saved nickname and rerun `install`. Use `mewl nicknames --json` to see saved mappings. Avoid parsing the entire model when a targeted query is available.
+Use `--module` with `--search` or `--role` to find a component. Then use `--component` for one qualified name. Repeat `--child` to follow a nested path. Use `--parameters` when you only need fields. If the JAR requires credentials, use the documentation for research and report that the model still needs installation. Use `mewl nicknames --json` to see saved mappings. Avoid parsing the entire model when a targeted query is available.
 
 ## Create or update an application
 

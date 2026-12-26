@@ -55,6 +55,12 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Resolve a connector coordinate using saved nicknames and local models.
+    #[command(after_help = "Examples:\n  mewl resolve salesforce\n  mewl resolve salesforce:12.1.3")]
+    Resolve {
+        /// Nickname, artifact name, nickname:version, or group:artifact:version.
+        reference: String,
+    },
     /// Check an API contract against pinned Exchange governance rules.
     #[command(after_help = "Example: mewl check --file api-checks.yaml --json")]
     Check {
@@ -1478,6 +1484,17 @@ fn install(input: &Path, stdin: bool) -> Result<()> {
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Search { query, limit, offset, json } => exchange::search(&query.join(" "), limit, offset, json),
+        Command::Resolve { reference } => {
+            let input = DependencyReference::try_from(DependencyInput::Coordinate(reference.trim().into()))
+                .map_err(anyhow::Error::msg)?;
+            let dependency = match input {
+                DependencyReference::Pinned(dependency) => dependency,
+                DependencyReference::Nickname(name) => models::resolve_reference(&name)?
+                    .with_context(|| format!("No unambiguous local connector for `{name}`. Use a pinned Maven coordinate or check the connector documentation."))?,
+            };
+            println!("{}:{}:{}", dependency.group, dependency.artifact, dependency.version);
+            Ok(())
+        }
         Command::Check { file, spec, json } => match api_check::run(&file, spec.as_deref(), json) {
             Ok(false) => Ok(()),
             Ok(true) => std::process::exit(1),
