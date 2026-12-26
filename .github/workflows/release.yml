@@ -1,0 +1,75 @@
+name: Release Mewl
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, platform: linux-x64, target: x86_64-unknown-linux-gnu, binary: mewl }
+          - { runner: macos-15, platform: darwin-arm64, target: aarch64-apple-darwin, binary: mewl }
+          - { runner: macos-15-intel, platform: darwin-x64, target: x86_64-apple-darwin, binary: mewl }
+          - { runner: windows-2022, platform: win32-x64, target: x86_64-pc-windows-msvc, binary: mewl.exe }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build tagged CLI
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+          BINARY: ${{ matrix.binary }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          rustup target add "$RUST_TARGET"
+          cargo build --release --locked --target "$RUST_TARGET"
+          version="${GITHUB_REF_NAME#v}"
+          binary="target/$RUST_TARGET/release/$BINARY"
+          test "$("$binary" --version)" = "mewl $version"
+          test "$(node -p 'require("./vscode/package.json").version')" = "$version"
+          mkdir -p dist vscode/cli
+          cp "$binary" "vscode/cli/$BINARY"
+          tar -czf "dist/mewl-$version-$PLATFORM.tar.gz" -C vscode/cli "$BINARY"
+      - name: Package VS Code extension
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          npm install --prefix vscode --no-package-lock
+          cd vscode
+          node --test tests/*.test.js
+          npx --yes @vscode/vsce@4.1.1 package --target "$PLATFORM" --out "../dist/mewl-vscode-${GITHUB_REF_NAME#v}-$PLATFORM.vsix"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mewl-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"
+          fi

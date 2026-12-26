@@ -3,7 +3,7 @@
   "displayName": "Mewl",
   "publisher": "sravan-nerella",
   "description": "Mewl language support, connector-aware editing, and YAML formatting.",
-  "version": "0.20.0",
+  "version": "0.22.0",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -13,7 +13,8 @@
     "Linters"
   ],
   "activationEvents": [
-    "onLanguage:mewl"
+    "onLanguage:mewl",
+    "onStartupFinished"
   ],
   "main": "./extension.js",
   "extensionKind": [
@@ -38,12 +39,40 @@
       },
       {
         "command": "mewl.manageNicknames",
-        "title": "Mewl: Manage Connector Nicknames"
+        "title": "Mewl: Show Nicknames"
       },
       {
         "command": "mewl.install",
-        "title": "Mewl: Install Dependencies",
+        "title": "Mewl: Install",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "mewl.initialize",
+        "title": "Mewl: Initialize"
+      },
+      {
+        "command": "mewl.generate",
+        "title": "Mewl: Generate"
+      },
+      {
+        "command": "mewl.validate",
+        "title": "Mewl: Validate"
+      },
+      {
+        "command": "mewl.format",
+        "title": "Mewl: Format"
+      },
+      {
+        "command": "mewl.check",
+        "title": "Mewl: Code Check"
+      },
+      {
+        "command": "mewl.uninstall",
+        "title": "Mewl: Uninstall"
+      },
+      {
+        "command": "mewl.setupCli",
+        "title": "Mewl: Set Up CLI"
       }
     ],
     "configuration": {
@@ -104,5 +133,9 @@
     "yaml": "^2.8.2"
   },
   "author": "Sravan Nerella",
-  "icon": "icon.png"
+  "icon": "icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sravannerella/mule-rusty.git"
+  }
 }

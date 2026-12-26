@@ -1,78 +1,63 @@
 <p align="center">
-  <img src="./vscode/icon.png" alt="Pink Mewl mascot" width="96">
+  <img src="vscode/icon.png" alt="Mewl mascot" width="96">
 </p>
 
 <h1 align="center">Mewl</h1>
 
-Write Mule flows in YAML, validate them against connector models, and generate Mule XML with the CLI. The VS Code extension adds completions, diagnostics, and browsable connector documentation.
+Write Mule applications in shorthand YAML. Validate them against connector models and generate Mule XML from VS Code or the CLI.
 
-[CLI reference](docs/cli.md) · [Syntax guide](docs/syntax.md) · [Sample projects](sample/README.md) · [VS Code setup](vscode/README.md) · [Agent skill](skills/README.md) · [Agent guidance](AGENTS.md)
+[Download](https://github.com/sravannerella/mule-rusty/releases/latest) · [CLI reference](docs/cli.md) · [Syntax](docs/syntax.md) · [Examples](sample/README.md) · [Report an issue](https://github.com/sravannerella/mule-rusty/issues)
+
+> Mewl is an early release. Run `git init` and make a baseline commit before generating so you can review and recover changes. [Report an issue](https://github.com/sravannerella/mule-rusty/issues/new)
 
 ## Quick start
 
-Install Maven and JDK 17 or newer for connector resolution. A prebuilt binary runs on its own. To install from source with Rust and Cargo, run this from the repository root.
+1. Download the VSIX for your platform and run **Extensions: Install from VSIX…** in VS Code. The extension sets up its bundled CLI when Mewl is missing.
+2. Open a trusted project folder. Press **Ctrl+Shift+P** or **Cmd+Shift+P** and type `Mewl`. You can also press **Ctrl+P** or **Cmd+P**, then type `>Mewl`.
+3. Run **Mewl: Initialize → Install → Validate → Generate**. Install Maven and a compatible JDK for connector dependencies.
 
-```sh
-cargo install --path .
-```
+![Mewl commands in the VS Code Command Palette](docs/images/vscode-commands.png)
 
-Then start a project in a new directory.
+## Connector nicknames
 
-```sh
-mkdir order-api
-cd order-api
-mewl . --name order-api
-mewl install order-api.mewl
-mewl validate order-api.mewl --json
-mewl generate order-api.mewl
-```
+Hover over a pinned dependency and click **Remember By**. Use **Mewl: Show Nicknames** to pick a saved nickname and edit its `group:artifact:version`.
 
-The starter serves `GET /api/v1/health` on port 8081. Add `--with-config` for shared settings in `common.yaml` and separate files for dev, QA, and prod. Add `--with-api RAML` or `--with-api OAS` to scaffold a contract and APIKit router for the same endpoint. [Environment configuration](docs/authoring.md#environment-configuration)
-
-## Common commands
-
-| Goal | Command |
+| Remember a dependency | Edit a nickname |
 | --- | --- |
-| Find Mule 4 connectors and Maven coordinates in public Anypoint Exchange | `mewl search amazon s3` |
-| Find a connector version in saved nicknames or the local model cache | `mewl resolve salesforce` |
-| Import an existing Mule project | `mewl .` |
-| Add environment configuration and a dependency to an existing project | `mewl . --with-config --with-deps secure-properties:1.3.1` |
-| Add a connector dependency | `mewl add-deps http:1.10.3 order-api.mewl` |
-| Download declared dependencies and cache their models | `mewl install order-api.mewl` |
-| Find components in the cached models | `mewl model --file order-api.mewl --module http --search listener` |
-| Look up the Mewl syntax for an error handler | `mewl syntax on_error` |
-| Check the YAML before generating | `mewl validate order-api.mewl --json` |
-| Preview XML, POM, and resource changes | `mewl generate order-api.mewl --dry-run --json` |
-| Check an API contract against Exchange rules | `mewl check --file api-checks.yaml --json` |
-| Generate or update Mule XML | `mewl generate order-api.mewl` |
+| ![Remember By on a dependency hover](docs/images/vscode-remember-by.png) | ![Edit the saved Maven coordinate](docs/images/vscode-edit-nickname.png) |
 
-Run `mewl .` beside an existing `pom.xml` and `src/main/mule` to import supported flows. Edit the resulting `.mewl` file, then run `mewl generate` in the same directory to update the listed XML files. Initialization creates a short `AGENTS.md` that points to the shared Mewl skill. Existing project guidance is preserved.
+<details>
+<summary>See the saved nickname list</summary>
 
-For connector details, use `mewl model --component http:listener` or add `--child` and `--parameters` to narrow the output further. Use `mewl model --full` for the complete registry.
+![Saved connector nicknames and their Maven coordinates](docs/images/vscode-nicknames.png)
 
-For all commands, including batch initialization, connector nicknames, snapshots, and restore, see the [CLI reference](docs/cli.md).
+</details>
 
-Use `mewl resolve` to reuse a local version. For a new connector or an explicit upgrade, check the supported versions and Maven coordinates in the catalog. The GitHub docs provide connector details and links to release notes without an Anypoint account. [MuleSoft connector docs](https://github.com/mulesoft/docs-connectors) · [Version selection workflow](skills/mewl/references/workflows.md#choose-a-connector-version)
+## Standalone CLI
 
-## VS Code
-
-Install the VSIX and put `mewl` on your PATH. Open a `.mewl` file and use the refresh button to install dependencies and check the document. Use **Ctrl+Space** for completions or the book button to browse connector documentation beside the editor. See the [extension setup guide](vscode/README.md).
-
-## Authoring reference
-
-Use the local syntax guide with `mewl syntax`. The authoring reference covers the YAML layout, configuration, DataWeave, and flow scopes. [Write Mewl YAML](docs/authoring.md)
-
-## Uninstall
-
-For a prebuilt CLI, run `mewl uninstall` to remove the binary you're running. To remove an older prebuilt version from this project, pass its full path.
+Download and extract the CLI for your platform from [Releases](https://github.com/sravannerella/mule-rusty/releases/latest), then put it on your `PATH`. Rust is only needed if you build the CLI from source.
 
 ```sh
-mewl uninstall /path/to/rusty
-mewl uninstall /path/to/mulec
+mewl .
+mewl install
+mewl validate
+mewl generate
 ```
 
-For a Cargo install, run `cargo uninstall mewl`. For an older Cargo install from this project, use its package name, `rusty` or `mulec`. On Windows, remove the prebuilt `mewl.exe` from its install folder after it exits.
+Use **Mewl: Uninstall** when you want VS Code to ask whether to also remove its managed CLI. For a standalone installation, run `mewl uninstall`.
 
-Uninstalling leaves your connector cache and Mule projects in place. Mewl can reuse the previous default Rusty cache. If you had a custom cache path, set `MEWL_HOME` to that directory.
+## Install the agent skill
 
-To remove the VS Code extension, uninstall **Mewl** from Extensions or run `code --uninstall-extension sravan-nerella.mewl`. The old Rusty VSIX can be removed with `code --uninstall-extension sravan-nerella.rusty-mule`.
+Install the standalone CLI so the agent can run `mewl --version`. From the Mewl repository, copy the skill to your Mule project. Replace `/path/to/mule-project` with the project path.
+
+```sh
+# Claude Code
+mkdir -p /path/to/mule-project/.claude/skills/mewl
+cp -R skills/mewl/. /path/to/mule-project/.claude/skills/mewl/
+
+# Codex
+mkdir -p /path/to/mule-project/.agents/skills/mewl
+cp -R skills/mewl/. /path/to/mule-project/.agents/skills/mewl/
+```
+
+Start a new agent session and ask it to use the **mewl** skill. [Agent setup](skills/README.md)
