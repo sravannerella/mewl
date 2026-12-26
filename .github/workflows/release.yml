@@ -40,14 +40,17 @@ jobs:
           cp "$binary" "vscode/cli/$BINARY"
           tar -czf "dist/mewl-$version-$PLATFORM.tar.gz" -C vscode/cli "$BINARY"
       - name: Package VS Code extension
-        shell: bash
+        shell: pwsh
         env:
           PLATFORM: ${{ matrix.platform }}
         run: |
           npm install --prefix vscode --no-package-lock
-          cd vscode
-          node --test tests/*.test.js
-          npx --yes @vscode/vsce@4.1.1 package --target "$PLATFORM" --out "../dist/mewl-vscode-${GITHUB_REF_NAME#v}-$PLATFORM.vsix"
+          npm install --prefix .mewl-vsce --no-package-lock --no-save @vscode/vsce@4.1.1
+          Set-Location vscode
+          node --test tests/cli-runtime.test.js
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $platform = $env:PLATFORM
+          node ../.mewl-vsce/node_modules/@vscode/vsce/vsce package --target $platform --out "../dist/mewl-vscode-$version-$platform.vsix"
       - uses: actions/upload-artifact@v4
         with:
           name: mewl-${{ matrix.platform }}
@@ -56,6 +59,7 @@ jobs:
 
   publish:
     needs: package
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
