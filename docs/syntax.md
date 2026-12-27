@@ -86,6 +86,27 @@ files:
 
 `on-error-continue` and `on-error-propagate` are the generated Mule XML element names. In Mewl shorthand, use `on_error` with the corresponding `strategy` and spell the type field `error_type`.
 
+Use Try for a connector error that needs local recovery or mapping. Let the flow's existing handler own other failures. When flows share the same policy, define a named global handler and reference it with `on_error_ref`. Each flow can use one handler form.
+
+```yaml
+configs:
+  components:
+    - error-handler: { name: shared-errors }
+      children:
+        - on-error-propagate: { type: ANY }
+          children:
+            - logger: { level: ERROR, message: "Unhandled flow error" }
+files:
+  - fileName: order-api.xml
+    flows:
+      - name: order-api
+        steps:
+          - logger: { message: Processing order }
+        on_error_ref: shared-errors
+```
+
+The top-level `error-handler` maps to a named Mule global element. Its children use Mule element names and attributes. The referencing flow emits `<error-handler ref="shared-errors"/>`.
+
 ## routers
 
 Use `when` and `otherwise` inside Choice. Scatter-Gather and First Successful take `routes`, a list whose items are each a list of processors. Scatter-Gather requires at least two routes.

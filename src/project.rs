@@ -908,6 +908,7 @@ pub(super) fn add_agent_guides(
                 let mut guide = format!(
                     "# Working on this Mewl project\n\n\
                      Use the [project-local Mewl skill](.agents/skills/mewl/SKILL.md) when editing {filename}. \
+                     For an HTTP API, start with the [APIKit contract-first workflow](.agents/skills/mewl/references/api-led-architecture.md#build-an-http-api).\n\n\
                      Run mewl validate --json before generating Mule XML with mewl generate.\n"
                 );
                 if project.join("AGENT.md").is_file() {
@@ -932,7 +933,7 @@ pub(super) fn add_agent_guides(
         "# Working on this Mewl project\n\n{skill} \
          Edit `{filename}` for changes to the Mule XML files it manages. Keep external DataWeave in resource files.\n\n\
          Run `mewl validate --json` and `mewl generate --dry-run --json` from the project root before applying changes with `mewl generate`. \
-         Review the generated diff and run the relevant Maven and MUnit tests for runtime behavior.\n\n\
+         Review the generated diff and run existing Maven and MUnit checks for runtime behavior where available. Create unit tests only when requested.\n\n\
          Follow the [Mule application practices](https://github.com/sravannerella/mule-rusty/blob/main/docs/application-checks.md).\n"
     );
     if agents.codex {

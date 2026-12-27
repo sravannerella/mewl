@@ -204,8 +204,10 @@ fn flow(xml: Xml<'_, '_>, registry: &Registry) -> Result<Flow> {
     let mut source = None;
     let mut steps = Vec::new();
     let mut on_error = Vec::new();
+    let mut on_error_ref = None;
     for child in xml.children().filter(Xml::is_element) {
         if child.has_tag_name((CORE, "error-handler")) {
+            on_error_ref = child.attribute("ref").map(str::to_owned);
             for handler in child.children().filter(Xml::is_element) {
                 let tag = handler.tag_name().name();
                 let strategy = super::HandlerStrategy::from_xml_tag(tag)
@@ -243,6 +245,7 @@ fn flow(xml: Xml<'_, '_>, registry: &Registry) -> Result<Flow> {
         source,
         steps,
         on_error,
+        on_error_ref,
     })
 }
 

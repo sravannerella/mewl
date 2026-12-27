@@ -25,6 +25,10 @@ Use existing test evidence where available. Create unit tests only when the user
 
 Component labels remain optional. The response and logging rules use the Mule event correlation ID as their value source.
 
+## Choose the error handler scope
+
+Use a Try scope around a connector call when that call needs specific recovery or translation. Continue only when the flow has a valid fallback, such as an explicit down result from a readiness probe. Use the flow's existing error handler for other failures. If multiple flows need the same handler, define it once in global configuration and reference it with `on_error_ref`. Place specific handlers before a catch-all and keep the response envelope and failure logging in the layer that owns them.
+
 ## What to verify at each stage
 
 | Stage | Evidence |

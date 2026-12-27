@@ -22,6 +22,7 @@
     "source": { "type": "Object", "description": "Message source that starts the flow." },
     "steps": { "type": "Array", "description": "Processors executed in order." },
     "on_error": { "type": "Array", "description": "Ordered error handlers for this flow." },
+    "on_error_ref": { "type": "String", "description": "Name of a global error handler. Use this instead of inline on_error." },
     "kind": { "type": "String", "description": "A flow can have a source and error handling. A subflow contains reusable steps.", "choices": ["flow", "subflow"] }
   },
   "handler": {

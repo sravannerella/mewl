@@ -1,6 +1,37 @@
 # API-led Mule projects
 
-Use this workflow for a full API-led solution built from scratch. A request for one endpoint, one application, or one API layer stays within that application's scope. Confirm the scope before creating directories if the request leaves it unclear.
+Use the scope requested. A request to build a Salesforce System API is one application. A full API-led solution built from scratch has separate Experience, Process, and System applications. Confirm the scope before creating directories if the request leaves it unclear.
+
+## Build an HTTP API
+
+1. Start with the RAML or OpenAPI contract. Use the requested format or the one already in the project. When neither is specified, use the OAS starter and state that choice. Declare the public methods and paths, input parameters, response schemas, and errors, including the required health endpoint.
+2. In a new directory, use `mewl . -c --with-api OAS` or `--with-api RAML`. If a source-only starter already exists from `mewl . -c`, keep its `.mewl` file and configuration. Add the contract to `resources/api/`, the pinned APIKit dependency, and the named APIKit config shown below. Apply equivalent edits to imported project sources when updating an existing Mule app. Review any existing contract before replacing it.
+3. Wire one HTTP listener to the APIKit router with the matching config reference. A listener on `/api/v1/*` pairs with an API base path of `/api/v1` and a contract resource of `/health`. Update the resolved listener path in `common.yaml` if it still points at a health-only path. Move the health logic behind APIKit and add a native dispatch flow per operation. For example, `get:\health:salesforce-sapi-api` points to the health implementation. Use a plain or single-quoted YAML scalar for the flow name. Route business operations to flows under `implementation/`.
+4. Before generation, trace every public operation from the contract through the listener, router, APIKit config, dispatch flow, and implementation. Check that the spec resource exists and the resolved listener path matches the base path. Run `mewl validate --json` and `mewl generate --dry-run --json`, then confirm the resulting XML has the APIKit wiring. A green validation result alone does not establish that an APIKit config or router was authored.
+
+Add this component under `configs.components`, adapting the name and resource path. Use `httpStatus` and `outboundHeaders` consistently in the listener's success and error responses.
+
+```yaml
+- apikit:config:
+    name: salesforce-sapi-api
+    api: api/salesforce-sapi.yaml
+    outboundHeadersMapName: outboundHeaders
+    httpStatusVarName: httpStatus
+```
+
+### Salesforce System API example
+
+For a request to retrieve opportunities, accounts, and leads, declare `GET /opportunities`, `GET /accounts`, and `GET /leads` along with `GET /health` under the API base path. If the user leaves the five fields up to you, state your choices and define them in both the projection and the response schema.
+
+| Resource | Example fields |
+| --- | --- |
+| Opportunities | `Id`, `Name`, `StageName`, `CloseDate`, `Amount` |
+| Accounts | `Id`, `Name`, `Type`, `Industry`, `BillingCity` |
+| Leads | `Id`, `FirstName`, `LastName`, `Company`, `Status` |
+
+Specify pagination and sorting in the contract and implement them in the Salesforce query. Validate page numbers and page sizes, enforce limits supported by the selected Salesforce pagination mechanism, allow only documented sort fields and directions, and use a stable tie-breaker such as `Id`. Use fixed object names and allowlisted SOQL identifiers. Return pagination or sorting details in `_meta`. Reuse a shared `salesforce:query` flow for the three projections. Confirm its operation and connection types against the pinned model.
+
+For health, use a bounded read-only Salesforce probe, such as its server timestamp operation if exposed by the model. Use Mule's `now()` for the reported timestamp. When probe failures need to become a down result, catch them in a local Try. Use the flow-level or shared handler for business errors. Keep authentication placeholders and report when missing credentials prevent live verification.
 
 ## Experience API
 

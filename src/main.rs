@@ -431,6 +431,8 @@ struct Flow {
     steps: Vec<Node>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     on_error: Vec<Handler>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    on_error_ref: Option<String>,
 }
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -1036,7 +1038,9 @@ fn render_application(a: &App, r: &Registry, mut files: Map<Vec<u8>>) -> Result<
             for n in &f.steps {
                 body.push_str(&node_xml(n, &mut used)?);
             }
-            if !f.on_error.is_empty() {
+            if let Some(reference) = &f.on_error_ref {
+                body.push_str(&format!("<error-handler ref=\"{}\"/>\n", esc(reference)?));
+            } else if !f.on_error.is_empty() {
                 body.push_str("<error-handler>\n");
                 for h in &f.on_error {
                     let tag = h.strategy.xml_tag();

@@ -151,6 +151,12 @@ impl Model<'_> {
             }
         };
         let mut diagnostics = Vec::new();
+        if role == Role::Config && node.component == "core:error-handler" {
+            if node.attrs.get("name").is_none_or(|name| name.trim().is_empty()) {
+                diagnostics.push(Diagnostic::new("missing-handler-name", "Give the shared error handler a name.")
+                    .at(Key("name")).at(Key("parameters")));
+            }
+        }
         if node.file_name.is_some() && role != Role::Config {
             diagnostics.push(
                 Diagnostic::new(
@@ -599,6 +605,20 @@ fn validate(app: &App, registry: &Registry, existing: Option<&References>) -> Ve
                     )
                     .at(Key("on_error")),
                 );
+            }
+            if let Some(reference) = &flow.on_error_ref {
+                let message = if flow.kind == FlowKind::Subflow {
+                    Some("A subflow cannot reference an error handler.".into())
+                } else if !flow.on_error.is_empty() {
+                    Some("Use either inline on_error or on_error_ref for this flow.".into())
+                } else if model.configs.get(reference.as_str()) != Some(&"core:error-handler") {
+                    Some(format!("Unknown global error handler {reference:?}."))
+                } else {
+                    None
+                };
+                if let Some(message) = message {
+                    errors.push(Diagnostic::new("error-handler-reference", message).at(Key("on_error_ref")));
+                }
             }
             errors.extend(model.nodes(&flow.steps, Role::Processor, "steps"));
             for (handler_index, handler) in flow.on_error.iter().enumerate() {
