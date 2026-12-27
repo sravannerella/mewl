@@ -4,6 +4,8 @@ This policy applies to every Mule application authored in `.mewl`, including sch
 
 For deterministic checks, read the `.mewl` source and the referenced DataWeave, API specifications, and Maven dependency metadata. Attach findings to the source file and node. For runtime behavior, use repeatable test evidence such as MUnit. Report **Skip** with the missing evidence when static analysis cannot establish the outcome. Missing expected source declarations are **Fail** when the relevant inputs are available.
 
+Use existing test evidence where available. Create unit tests only when the user requests them.
+
 | ID | Application check | Policy and evidence |
 | --- | --- | --- |
 | APP-01 | API specification available | Look for the API root under `src/main/resources/api/`. For a Mewl source-only project, also recognize the equivalent packaged resource under `resources/api/`. If the local root is absent, use the API specification dependency declared in `pom.xml`. Match the dependency to the APIKit configuration rather than treating an unrelated Maven dependency as evidence. Fail if neither source exists. If a declared artifact is unavailable, report its coordinate and the resolution gap. |
@@ -47,4 +49,4 @@ Store each Transform output in a separate `.dwl` resource and reference that fil
 | Idempotent | HTTP 400, 401, 404, other 5xx, or another error outside the allowlist | Propagate |
 | Non-idempotent or idempotency unknown | Any failure | Propagate |
 
-Test a successful retry and retry exhaustion. Test that the disallowed errors escape without a second attempt and that non-idempotent operations make a single attempt. Use bounded retry attempts and delay under the application's timeout budget.
+Use existing or requested test coverage to verify a successful retry, retry exhaustion, and that disallowed errors and non-idempotent operations make a single attempt. Use bounded retry attempts and delay under the application's timeout budget.

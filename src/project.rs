@@ -871,9 +871,13 @@ pub(super) fn add_agent_guides(
     agents: AgentSetup,
     files: &mut Map<Vec<u8>>,
 ) -> Result<()> {
-    let skill_files: [(&str, &[u8]); 2] = [
+    let skill_files: [(&str, &[u8]); 3] = [
         ("SKILL.md", include_bytes!("../skills/mewl/SKILL.md")),
         ("references/workflows.md", include_bytes!("../skills/mewl/references/workflows.md")),
+        (
+            "references/api-led-architecture.md",
+            include_bytes!("../skills/mewl/references/api-led-architecture.md"),
+        ),
     ];
     let mut skill_links = Vec::new();
     for (enabled, location, label) in [
