@@ -47,7 +47,7 @@ For APIKit dispatch, read `mewl syntax apikit` and inspect the actual contract b
 | API contract | If the project has an API rules policy, run `mewl check --file api-checks.yaml --json` for per-rule Pass, Fail, and Skip results. |
 | Mule execution | Run the project’s Maven and MUnit checks where available. Review route dispatch, response mapping, property resolution, logs, and retries using test evidence. |
 
-Follow the project’s `AGENTS.md`, any existing project policy, and the [Mewl application practices](https://github.com/sravannerella/mule-rusty/blob/docs/mewl-check-practices/docs/application-checks.md). In particular:
+Follow the project’s `AGENTS.md`, any existing project policy, and the [Mewl application practices](https://github.com/sravannerella/mule-rusty/blob/main/docs/application-checks.md). In particular:
 
 - Every application, including scheduler and batch apps, needs the documented health endpoint. Use bounded read-only Scatter-Gather probes when health depends on multiple upstream connectors. Return safe summaries with status, message, correlation ID, and the Mule timestamp.
 - Add START and END logging to source flows, including failure coverage. Redact secrets and sensitive payload fields. Use the documented success and error envelopes for business endpoints.

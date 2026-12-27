@@ -41,7 +41,7 @@ fn rejects_doctype_and_path_escape(){
 fn init_writes_one_short_guide_and_preserves_existing_instructions() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    init(root, Some("orders"), false, &[], None).unwrap();
+    init(root, Some("orders"), false, &[], None, AgentSetup::default()).unwrap();
     let path = root.join("AGENTS.md");
     let guide = fs::read_to_string(&path).unwrap();
     assert!(guide.contains("orders.mewl"));
@@ -51,7 +51,7 @@ fn init_writes_one_short_guide_and_preserves_existing_instructions() {
     assert!(!root.join("AGENT.md").exists());
     fs::write(&path, "Project-specific instructions").unwrap();
     fs::write(root.join("AGENT.md"), "Legacy project instructions").unwrap();
-    init(root, Some("orders"), false, &[], None).unwrap();
+    init(root, Some("orders"), false, &[], None, AgentSetup::default()).unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), "Project-specific instructions");
     assert_eq!(fs::read_to_string(root.join("AGENT.md")).unwrap(), "Legacy project instructions");
 }
@@ -68,9 +68,9 @@ fn init_adds_dependencies_and_environment_files_to_an_existing_project() {
     fs::write(root.join("pom.xml"), "<project/>").unwrap();
     let dependencies = dependency_arguments(["com.mulesoft.modules:mule-secure-configuration-property-module:1.3.1"]).unwrap();
 
-    init(root, None, true, &dependencies, None).unwrap();
+    init(root, None, true, &dependencies, None, AgentSetup::default()).unwrap();
     let first = fs::read_to_string(root.join("orders.mewl")).unwrap();
-    init(root, None, true, &dependencies, None).unwrap();
+    init(root, None, true, &dependencies, None, AgentSetup::default()).unwrap();
     assert_eq!(fs::read_to_string(root.join("orders.mewl")).unwrap(), first);
     assert!(first.contains("# Maintain this comment"));
     let app: App = serde_yaml::from_str(&first).unwrap();

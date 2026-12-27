@@ -2,7 +2,18 @@
 
 The `mewl` skill teaches coding agents to author, validate, and generate Mule applications with the Mewl CLI. The package is [`mewl/`](mewl/SKILL.md). Install the Mewl CLI separately and make sure `mewl --version` works in the agent’s terminal. See the [Mewl installation guide](../README.md#standalone-cli).
 
-## Add it to a project
+## Set up a project
+
+Run one of these commands from your Mule project.
+
+```sh
+mewl . --codex   # .agents/skills/mewl/
+mewl . --claude  # .claude/skills/mewl/
+```
+
+`--agents` is an alias for `--codex` and uses the shared `.agents/skills` folder. The flags can be combined, work with batch initialization, and preserve existing skill files.
+
+## Copy it manually
 
 Copy the entire `skills/mewl` directory, including `references/`, to the appropriate location in the Mule project. Use one location per agent to avoid duplicate entries.
 
@@ -28,4 +39,4 @@ Start a new agent session in the Mule project and try this prompt.
 
 For agents without skill discovery, keep the package at `skills/mewl/` and include `Read and follow skills/mewl/SKILL.md for Mule changes` in your project instructions or prompt.
 
-To update the skill, copy the package again from this repository. Make shared changes here so every agent receives the same instructions.
+To update an installed skill, review and copy the latest files from this repository.

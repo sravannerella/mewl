@@ -113,7 +113,7 @@ fn parse_projects(arguments: &[String], root: &Path, initializing: bool) -> Resu
     Ok(projects)
 }
 
-pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common: &[DependencyReference], api: Option<project::ApiKind>) -> Result<()> {
+pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common: &[DependencyReference], api: Option<project::ApiKind>, agents: project::AgentSetup) -> Result<()> {
     let mut starters = Vec::new();
     for Project {
         name,
@@ -141,7 +141,7 @@ pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common:
         let yaml = serde_yaml::to_string(&app)?.into_bytes();
         let input = directory.join(&filename);
         let mut guides = Map::new();
-        project::add_agent_guides(&directory, &filename, &mut guides)?;
+        project::add_agent_guides(&directory, &filename, agents, &mut guides)?;
         if input.is_file() && fs::read(&input)? == yaml {
             if !guides.is_empty() {
                 starters.push((directory, None, guides));

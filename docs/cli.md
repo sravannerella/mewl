@@ -16,6 +16,8 @@ Use `mewl check --file api-checks.yaml` to check RAML or OpenAPI against pinned 
 | Command | When to use it |
 | --- | --- |
 | `mewl . --name order-api --with-config` | Create a starter and its configuration. Add `--with-api RAML` or `--with-api OAS` for APIKit, `--with-deps <refs>` for comma-separated dependencies, or `--output <dir>` for another directory. |
+| `mewl . --codex` | Initialize or reuse the project and install the skill in `.agents/skills/mewl/`. Use `--agents` for the same shared folder. |
+| `mewl . --claude` | Initialize or reuse the project and install the skill in `.claude/skills/mewl/`. Combine with `--codex` for both. |
 | `mewl . --with-config --with-deps secure-properties:1.3.1` | Run from an existing Mule project. Import or reuse its `.mewl` file, add dependency declarations, and create missing regular and secure environment files. Run `mewl install` and `mewl generate` to apply the changes to the project. |
 | `mewl . --output projects --project "api with http" --project "worker=jobs/worker"` | Start multiple projects. Repeat `--project` using `NAME[=PATH][ with CONNECTOR[,CONNECTOR...]]`. |
 | `mewl plan order-api.mewl --output staging` | Write a starter POM independently of Mule XML generation. |

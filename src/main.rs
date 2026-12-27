@@ -80,7 +80,7 @@ enum Command {
     },
     /// Start with YAML in a new directory or export an existing Mule project.
     #[command(name = ".")]
-    #[command(after_help = "Example: mewl . --name order-api --with-config")]
+    #[command(after_help = "Examples:\n  mewl . --name order-api --codex\n  mewl . --claude")]
     Init {
         #[arg(long, alias = "projectName", conflicts_with = "projects")]
         name: Option<String>,
@@ -96,6 +96,8 @@ enum Command {
         /// Include an APIKit router and API specification.
         #[arg(long, value_enum, ignore_case = true)]
         with_api: Option<project::ApiKind>,
+        #[command(flatten)]
+        agent_setup: project::AgentSetup,
         #[arg(long, default_value = ".")]
         output: PathBuf,
     },
@@ -1522,13 +1524,13 @@ fn main() -> Result<()> {
                 std::process::exit(2);
             }
         },
-        Command::Init { name, projects, with_config, with_deps, with_api, output } => {
+        Command::Init { name, projects, with_config, with_deps, with_api, agent_setup, output } => {
             let dependencies = project::dependency_arguments(with_deps.iter().map(String::as_str))?;
             if projects.is_empty() {
                 fs::create_dir_all(&output)?;
-                project::init(&output, name.as_deref(), with_config, &dependencies, with_api)
+                project::init(&output, name.as_deref(), with_config, &dependencies, with_api, agent_setup)
             } else {
-                batch::init(&projects, &output, with_config, &dependencies, with_api)
+                batch::init(&projects, &output, with_config, &dependencies, with_api, agent_setup)
             }
         }
 

@@ -855,18 +855,64 @@ pub(super) fn starter(name: &str) -> Result<(App, Map<Vec<u8>>)> {
     Ok((app, files))
 }
 
-pub(super) fn add_agent_guides(project: &Path, filename: &str, files: &mut Map<Vec<u8>>) -> Result<()> {
+#[derive(clap::Args, Clone, Copy, Default)]
+pub(super) struct AgentSetup {
+    /// Install the Mewl skill for Codex and agents that read .agents/skills.
+    #[arg(long, visible_alias = "agents")]
+    codex: bool,
+    /// Install the Mewl skill for Claude Code in .claude/skills.
+    #[arg(long)]
+    claude: bool,
+}
+
+pub(super) fn add_agent_guides(
+    project: &Path,
+    filename: &str,
+    agents: AgentSetup,
+    files: &mut Map<Vec<u8>>,
+) -> Result<()> {
+    let skill_files: [(&str, &[u8]); 2] = [
+        ("SKILL.md", include_bytes!("../skills/mewl/SKILL.md")),
+        ("references/workflows.md", include_bytes!("../skills/mewl/references/workflows.md")),
+    ];
+    let mut skill_links = Vec::new();
+    for (enabled, location, label) in [
+        (agents.codex, ".agents/skills/mewl", "Codex and shared agents"),
+        (agents.claude, ".claude/skills/mewl", "Claude Code"),
+    ] {
+        if !enabled {
+            continue;
+        }
+        for (relative, contents) in skill_files {
+            let name = format!("{location}/{relative}");
+            let path = output_path(project, &name)?;
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_file() => {}
+                Ok(_) => bail!("Expected a regular skill file at {}", path.display()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    files.insert(name, contents.to_vec());
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        skill_links.push(format!("[{label}]({location}/SKILL.md)"));
+    }
     match fs::symlink_metadata(project.join("AGENTS.md")) {
         Ok(_) => return Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
+    let skill = if skill_links.is_empty() {
+        "Use the [Mewl skill](https://github.com/sravannerella/mule-rusty/tree/main/skills/mewl) for connector lookups and authoring.".into()
+    } else {
+        format!("Use the project-local Mewl skill for connector lookups and authoring. {}", skill_links.join(" · "))
+    };
     let mut guide = format!(
-        "# Working on this Mewl project\n\nUse the [Mewl skill](https://github.com/sravannerella/mule-rusty/tree/docs/mewl-check-practices/skills/mewl) for connector lookups and authoring. \
+        "# Working on this Mewl project\n\n{skill} \
          Edit `{filename}` for changes to the Mule XML files it manages. Keep external DataWeave in resource files.\n\n\
          Run `mewl validate --json` and `mewl generate --dry-run --json` from the project root before applying changes with `mewl generate`. \
          Review the generated diff and run the relevant Maven and MUnit tests for runtime behavior.\n\n\
-         Follow the [Mule application practices](https://github.com/sravannerella/mule-rusty/blob/docs/mewl-check-practices/docs/application-checks.md).\n"
+         Follow the [Mule application practices](https://github.com/sravannerella/mule-rusty/blob/main/docs/application-checks.md).\n"
     );
     if project.join("AGENT.md").is_file() {
         guide.push_str("\nAlso follow the existing [project guidance](AGENT.md).\n");
@@ -875,7 +921,7 @@ pub(super) fn add_agent_guides(project: &Path, filename: &str, files: &mut Map<V
     Ok(())
 }
 
-pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool, dependencies: &[super::DependencyReference], api: Option<ApiKind>) -> Result<()> {
+pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool, dependencies: &[super::DependencyReference], api: Option<ApiKind>, agents: AgentSetup) -> Result<()> {
     let project = project.canonicalize()?;
     if let Some(existing) = super::first_document(&project)? {
         let path = project.join(&existing);
@@ -889,7 +935,7 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
             } else {
                 None
             };
-            add_agent_guides(&project, existing.to_string_lossy().as_ref(), &mut files)?;
+            add_agent_guides(&project, existing.to_string_lossy().as_ref(), agents, &mut files)?;
             write_into(&project, files)?;
             if let Some(output) = update {
                 replace_file(&path, output.as_bytes())?;
@@ -926,7 +972,7 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
             add_environment_config(&mut app, Some(&project), &mut output, b"{}\n")?;
         }
         output.insert(filename.clone(), serde_yaml::to_string(&app)?.into_bytes());
-        add_agent_guides(&project, &filename, &mut output)?;
+        add_agent_guides(&project, &filename, agents, &mut output)?;
         write_into(&project, output)?;
         println!("Created {filename}");
         return Ok(());
@@ -946,7 +992,7 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
     }
     let filename = format!("{}.mewl", app.name);
     files.insert(filename.clone(), serde_yaml::to_string(&app)?.into_bytes());
-    add_agent_guides(&project, &filename, &mut files)?;
+    add_agent_guides(&project, &filename, agents, &mut files)?;
     write_into(&project, files)?;
     println!("Created {filename}");
     println!("Run mewl generate {filename} to create the Mule project.");

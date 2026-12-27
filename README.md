@@ -50,16 +50,11 @@ Run `mewl generate tests` to start a separate MUnit definition from existing flo
 
 ## Install the agent skill
 
-Install the standalone CLI so the agent can run `mewl --version`. From the Mewl repository, copy the skill to your Mule project. Replace `/path/to/mule-project` with the project path.
+Install the standalone CLI, then run one of these commands from your Mule project.
 
 ```sh
-# Claude Code
-mkdir -p /path/to/mule-project/.claude/skills/mewl
-cp -R skills/mewl/. /path/to/mule-project/.claude/skills/mewl/
-
-# Codex
-mkdir -p /path/to/mule-project/.agents/skills/mewl
-cp -R skills/mewl/. /path/to/mule-project/.agents/skills/mewl/
+mewl . --codex    # Codex and other agents that read .agents/skills
+mewl . --claude   # Claude Code
 ```
 
-Start a new agent session and ask it to use the **mewl** skill. [Agent setup](skills/README.md)
+Use both flags to set up both locations. Start a new agent session and ask it to use the **mewl** skill. [Agent setup](skills/README.md)
