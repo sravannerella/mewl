@@ -1,6 +1,6 @@
 # Mewl agent skill
 
-The `mewl` skill teaches coding agents to author, validate, and generate Mule applications with the Mewl CLI. The package is [`mewl/`](mewl/SKILL.md). Install the Mewl CLI separately and make sure `mewl --version` works in the agent’s terminal. See the [Mewl installation guide](../README.md#quick-start).
+The `mewl` skill teaches coding agents to author, validate, and generate Mule applications with the Mewl CLI. The package is [`mewl/`](mewl/SKILL.md). Install the Mewl CLI separately and make sure `mewl --version` works in the agent’s terminal. See the [Mewl installation guide](../README.md#standalone-cli).
 
 ## Add it to a project
 
