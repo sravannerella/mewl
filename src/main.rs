@@ -80,25 +80,28 @@ enum Command {
     },
     /// Start with YAML in a new directory or export an existing Mule project.
     #[command(name = ".")]
-    #[command(after_help = "Examples:\n  mewl . --name order-api --codex\n  mewl . --claude")]
+    #[command(after_help = "Examples:\n  mewl . -n order-api -c -i --codex\n  mewl . --claude")]
     Init {
-        #[arg(long, alias = "projectName", conflicts_with = "projects")]
+        #[arg(short = 'n', long, alias = "projectName", conflicts_with = "projects")]
         name: Option<String>,
         /// Repeat for each project. Format: "NAME[=PATH] with CONNECTOR[,CONNECTOR...]"
-        #[arg(long = "project", value_name = "PROJECT")]
+        #[arg(short = 'p', long = "project", value_name = "PROJECT")]
         projects: Vec<String>,
         /// Add configuration files for dev, qa, and prod to a starter or existing project.
-        #[arg(long)]
+        #[arg(short = 'c', long)]
         with_config: bool,
         /// Append connector nicknames or pinned coordinates.
-        #[arg(long, value_delimiter = ',')]
+        #[arg(short = 'd', long, value_delimiter = ',')]
         with_deps: Vec<String>,
         /// Include an APIKit router and API specification.
         #[arg(long, value_enum, ignore_case = true)]
         with_api: Option<project::ApiKind>,
         #[command(flatten)]
         agent_setup: project::AgentSetup,
-        #[arg(long, default_value = ".")]
+        /// Install declared dependencies after initialization.
+        #[arg(short = 'i', long = "install")]
+        install_dependencies: bool,
+        #[arg(short = 'o', long, default_value = ".")]
         output: PathBuf,
     },
     /// Remove this binary or an explicitly selected older prebuilt binary.
@@ -121,7 +124,7 @@ enum Command {
     #[command(after_help = "Example: mewl fetch http 1.10.3")]
     Fetch { connector: String, version: String },
     /// Install the dependencies declared by a Mule YAML application.
-    #[command(alias = "fetch-all")]
+    #[command(visible_alias = "i", alias = "fetch-all")]
     #[command(after_help = "Example: mewl install order-api.mewl")]
     Install {
         input: Option<PathBuf>,
@@ -1524,14 +1527,22 @@ fn main() -> Result<()> {
                 std::process::exit(2);
             }
         },
-        Command::Init { name, projects, with_config, with_deps, with_api, agent_setup, output } => {
+        Command::Init { name, projects, with_config, with_deps, with_api, agent_setup, output, install_dependencies } => {
             let dependencies = project::dependency_arguments(with_deps.iter().map(String::as_str))?;
-            if projects.is_empty() {
+            let inputs = if projects.is_empty() {
                 fs::create_dir_all(&output)?;
-                project::init(&output, name.as_deref(), with_config, &dependencies, with_api, agent_setup)
+                vec![project::init(&output, name.as_deref(), with_config, &dependencies, with_api, agent_setup)?]
             } else {
-                batch::init(&projects, &output, with_config, &dependencies, with_api, agent_setup)
+                batch::init(&projects, &output, with_config, &dependencies, with_api, agent_setup)?
+            };
+            if install_dependencies {
+                for input in inputs {
+                    install(&input, false).with_context(|| {
+                        format!("Initialized {}, but dependency installation failed", input.display())
+                    })?;
+                }
             }
+            Ok(())
         }
 
         Command::Uninstall { binary } => uninstall::run(binary),

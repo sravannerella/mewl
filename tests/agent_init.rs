@@ -4,9 +4,8 @@ const SHARED: &str = ".agents/skills/mewl";
 const CLAUDE: &str = ".claude/skills/mewl";
 const REFERENCE: &str = "references/workflows.md";
 
-fn init(directory: &Path, args: &[&str]) {
+fn run(directory: &Path, args: &[&str]) -> String {
     let result = Command::new(env!("CARGO_BIN_EXE_mewl"))
-        .arg(".")
         .args(args)
         .current_dir(directory)
         .env("MEWL_HOME", directory.join("cache"))
@@ -17,6 +16,11 @@ fn init(directory: &Path, args: &[&str]) {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
+    String::from_utf8(result.stdout).unwrap()
+}
+
+fn init(directory: &Path, args: &[&str]) -> String {
+    run(directory, &[&["."][..], args].concat())
 }
 
 fn verify_skill(path: &Path) {
@@ -35,15 +39,37 @@ fn verify_skill(path: &Path) {
 fn codex_installs_shared_skill_without_generating_mule_xml() {
     let project = tempfile::tempdir().unwrap();
     let root = project.path();
-    init(root, &["--name", "orders", "--codex"]);
-    verify_skill(&root.join(SHARED));
-    assert!(root.join("orders.mewl").is_file());
-    assert!(!root.join(CLAUDE).exists());
-    assert!(!root.join("pom.xml").exists());
-    assert!(!root.join("src/main/mule").exists());
-    assert!(fs::read_to_string(root.join("AGENTS.md"))
+    let output = root.join("project");
+    init(
+        root,
+        &[
+            "-n",
+            "orders",
+            "-o",
+            "project",
+            "-c",
+            "-d",
+            "example:connector:1.0.0",
+            "--codex",
+        ],
+    );
+    verify_skill(&output.join(SHARED));
+    let app = fs::read_to_string(output.join("orders.mewl")).unwrap();
+    assert!(app.contains("example:connector:1.0.0"));
+    assert!(output.join("resources/config/common.yaml").is_file());
+    assert!(!output.join(CLAUDE).exists());
+    assert!(!output.join("pom.xml").exists());
+    assert!(!output.join("src/main/mule").exists());
+    assert!(fs::read_to_string(output.join("AGENTS.md"))
         .unwrap()
         .contains(".agents/skills/mewl/SKILL.md"));
+    let guide = output.join("Agent.md");
+    assert!(fs::read_to_string(&guide)
+        .unwrap()
+        .contains(".agents/skills/mewl/SKILL.md"));
+    fs::write(&guide, "Custom agent guide\n").unwrap();
+    init(root, &["-o", "project", "--codex"]);
+    assert_eq!(fs::read_to_string(guide).unwrap(), "Custom agent guide\n");
 }
 
 #[test]
@@ -72,18 +98,21 @@ fn claude_setup_preserves_existing_authored_files() {
 fn shared_alias_and_claude_install_for_each_batch_project() {
     let project = tempfile::tempdir().unwrap();
     let root = project.path();
-    let projects = ["--project", "api", "--project", "worker=apps/worker"];
+    let projects = ["-p", "api", "-p", "worker=apps/worker"];
     init(root, &projects);
     assert!(!root.join("api").join(SHARED).exists());
     assert!(!root.join("api").join(CLAUDE).exists());
 
-    let args = [projects.as_slice(), &["--agents", "--claude"]].concat();
-    init(root, &args);
+    let args = [projects.as_slice(), &["--agents", "--claude", "-i"]].concat();
+    let output = init(root, &args);
+    assert_eq!(output.matches("Installed project dependencies").count(), 2);
     init(root, &args);
 
     for directory in ["api", "apps/worker"] {
         verify_skill(&root.join(directory).join(SHARED));
         verify_skill(&root.join(directory).join(CLAUDE));
+        assert!(root.join(directory).join("Agent.md").is_file());
     }
     assert!(!root.join(SHARED).exists());
+    assert!(run(root, &["i", "api/api.mewl"]).contains("Installed project dependencies"));
 }

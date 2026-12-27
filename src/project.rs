@@ -897,6 +897,23 @@ pub(super) fn add_agent_guides(
         }
         skill_links.push(format!("[{label}]({location}/SKILL.md)"));
     }
+    if agents.codex {
+        match fs::symlink_metadata(project.join("Agent.md")) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let mut guide = format!(
+                    "# Working on this Mewl project\n\n\
+                     Use the [project-local Mewl skill](.agents/skills/mewl/SKILL.md) when editing {filename}. \
+                     Run mewl validate --json before generating Mule XML with mewl generate.\n"
+                );
+                if project.join("AGENT.md").is_file() {
+                    guide.push_str("\nAlso follow the existing [project guidance](AGENT.md).\n");
+                }
+                files.insert("Agent.md".into(), guide.into_bytes());
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
     match fs::symlink_metadata(project.join("AGENTS.md")) {
         Ok(_) => return Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -914,14 +931,16 @@ pub(super) fn add_agent_guides(
          Review the generated diff and run the relevant Maven and MUnit tests for runtime behavior.\n\n\
          Follow the [Mule application practices](https://github.com/sravannerella/mule-rusty/blob/main/docs/application-checks.md).\n"
     );
-    if project.join("AGENT.md").is_file() {
+    if agents.codex {
+        guide.push_str("\nSee the [agent setup guide](Agent.md).\n");
+    } else if project.join("AGENT.md").is_file() {
         guide.push_str("\nAlso follow the existing [project guidance](AGENT.md).\n");
     }
     files.insert("AGENTS.md".into(), guide.into_bytes());
     Ok(())
 }
 
-pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool, dependencies: &[super::DependencyReference], api: Option<ApiKind>, agents: AgentSetup) -> Result<()> {
+pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool, dependencies: &[super::DependencyReference], api: Option<ApiKind>, agents: AgentSetup) -> Result<PathBuf> {
     let project = project.canonicalize()?;
     if let Some(existing) = super::first_document(&project)? {
         let path = project.join(&existing);
@@ -946,7 +965,7 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
             if !mewl {
                 println!("Rename it to .mewl to enable the Mewl editor.");
             }
-            return Ok(());
+            return Ok(path);
         }
     }
 
@@ -975,7 +994,7 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
         add_agent_guides(&project, &filename, agents, &mut output)?;
         write_into(&project, output)?;
         println!("Created {filename}");
-        return Ok(());
+        return Ok(project.join(filename));
     }
 
     ensure!(!project.join("pom.xml").exists(), "No Mule XML found in the existing Maven project.");
@@ -996,7 +1015,7 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
     write_into(&project, files)?;
     println!("Created {filename}");
     println!("Run mewl generate {filename} to create the Mule project.");
-    Ok(())
+    Ok(project.join(filename))
 }
 
 pub(super) fn snapshot_files(manifest: Manifest, base: &Path, output: &Path) -> Result<Map<Vec<u8>>> {

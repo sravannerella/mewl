@@ -113,8 +113,9 @@ fn parse_projects(arguments: &[String], root: &Path, initializing: bool) -> Resu
     Ok(projects)
 }
 
-pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common: &[DependencyReference], api: Option<project::ApiKind>, agents: project::AgentSetup) -> Result<()> {
+pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common: &[DependencyReference], api: Option<project::ApiKind>, agents: project::AgentSetup) -> Result<Vec<PathBuf>> {
     let mut starters = Vec::new();
+    let mut inputs = Vec::new();
     for Project {
         name,
         directory,
@@ -140,6 +141,7 @@ pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common:
         let filename = format!("{name}.mewl");
         let yaml = serde_yaml::to_string(&app)?.into_bytes();
         let input = directory.join(&filename);
+        inputs.push(input.clone());
         let mut guides = Map::new();
         project::add_agent_guides(&directory, &filename, agents, &mut guides)?;
         if input.is_file() && fs::read(&input)? == yaml {
@@ -167,7 +169,7 @@ pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common:
             println!("Created {}", directory.join(filename).display());
         }
     }
-    Ok(())
+    Ok(inputs)
 }
 
 pub(super) fn plan_generation(arguments: &[String], root: &Path, options: super::preflight::Options) -> Result<Vec<project::FileChange>> {
