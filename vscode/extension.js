@@ -7,8 +7,14 @@ const { isMap, isPair, isScalar, isSeq, parseDocument, visit } = require("yaml")
 const authoring = require("./mewl-schema.json");
 const { renderModel } = require("./model-preview");
 const { documentKind, formatYaml } = require("./language");
+const { createRuntime } = require("./cli-runtime");
 
 const mewlDocuments = { language: "mewl", scheme: "file" };
+let runtime;
+
+function configuredExecutable(uri) {
+  return vscode.workspace.getConfiguration("mewl", uri).get("executable", "mewl");
+}
 
 function isApplication(document) {
   return document.uri.scheme === "file" && document.languageId === "mewl" &&
@@ -30,11 +36,12 @@ function formatDocument(document, _options, token) {
   return [vscode.TextEdit.replace(range, formatted)];
 }
 
-function cli(document, args, source, callback, timeout = 10000) {
-  const folder = document
-    ? vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath ?? path.dirname(document.fileName)
-    : vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-  const executable = vscode.workspace.getConfiguration("mewl", document?.uri).get("executable", "mewl");
+function cli(document, args, source, callback, timeout = 10000, cwd) {
+  const folder = cwd ?? (document
+    ? projectFor(document.fileName) ?? path.dirname(document.fileName)
+    : vscode.workspace.workspaceFolders?.[0]?.uri.fsPath);
+  const configured = configuredExecutable(document?.uri ?? (folder && vscode.Uri.file(folder)));
+  const executable = configured === "mewl" ? runtime?.executable ?? configured : configured;
   const child = execFile(executable, args, {
     cwd: folder, timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
   }, callback);
@@ -66,7 +73,7 @@ function readModel(document, token) {
     ? dependencies.items.map(item => item?.toJSON?.()).filter(item => item != null)
     : [];
   const source = JSON.stringify({ dependencies: declared });
-  const executable = vscode.workspace.getConfiguration("mewl", document.uri).get("executable", "mewl");
+  const executable = configuredExecutable(document.uri);
   const key = JSON.stringify([project ?? path.dirname(document.fileName), executable, source]);
   if (!modelCache.has(key)) {
     const args = ["model", ...(project ? ["--project", project] : []), "--stdin", "--full"];
@@ -100,11 +107,127 @@ function readModel(document, token) {
   return modelCache.get(key).then(model => token.isCancellationRequested ? null : model);
 }
 
-function activate(context) {
+async function activate(context) {
   const diagnostics = vscode.languages.createDiagnosticCollection("mewl");
   const pending = new Map();
   const output = vscode.window.createOutputChannel("Mewl");
   const diagnosticFixes = new Map();
+  runtime = createRuntime(context);
+  async function ensureCli() {
+    try {
+      await runtime.ensure(configuredExecutable(vscode.window.activeTextEditor?.document.uri));
+    } catch (error) {
+      output.appendLine("CLI setup: " + error.message);
+    }
+  }
+  await ensureCli();
+
+  async function workspaceProject(document) {
+    if (document && isApplication(document)) {
+      return projectFor(document.fileName) ?? path.dirname(document.fileName);
+    }
+    const activeFolder = document && vscode.workspace.getWorkspaceFolder(document.uri);
+    if (activeFolder) { return activeFolder.uri.fsPath; }
+    const roots = vscode.workspace.workspaceFolders ?? [];
+    if (roots.length === 1) { return roots[0].uri.fsPath; }
+    if (roots.length > 1) {
+      return (await vscode.window.showWorkspaceFolderPick({ placeHolder: "Choose a Mule project" }))?.uri.fsPath;
+    }
+    vscode.window.showWarningMessage("Open a folder to run this Mewl command.");
+  }
+
+  async function runProjectCommand(label, args, document, folder) {
+    const result = await vscode.window.withProgress({
+      location: vscode.ProgressLocation.Notification,
+      title: "Mewl: " + label,
+    }, () => new Promise(resolve => {
+      cli(document, args, undefined, (error, stdout, stderr) => {
+        output.appendLine("mewl " + args.join(" "));
+        if (stdout.trim()) { output.appendLine(stdout.trim()); }
+        if (stderr.trim()) { output.appendLine(stderr.trim()); }
+        if (error && !stderr.trim()) { output.appendLine(error.message); }
+        if (error?.code === "ENOENT") {
+          vscode.window.showErrorMessage("Mewl CLI unavailable. Run Mewl: Set Up CLI or set mewl.executable.");
+        }
+        resolve(!error);
+      }, 300000, folder);
+    }));
+    output.show(true);
+    return result;
+  }
+
+  async function appCommand(label, action) {
+    const active = vscode.window.activeTextEditor?.document;
+    const document = active && isApplication(active) ? active : undefined;
+    const folder = await workspaceProject(active);
+    if (!folder) { return; }
+    if (document?.isDirty && !await document.save()) { return; }
+    await runProjectCommand(label, [action, ...(document ? [document.fileName] : [])], document, folder);
+    refresh();
+  }
+
+  async function initialize() {
+    const active = vscode.window.activeTextEditor?.document;
+    const folder = await workspaceProject(active);
+    if (!folder || !await runProjectCommand("Initializing", ["."], active, folder)) { return; }
+    const files = readdirSync(folder, { withFileTypes: true })
+      .filter(entry => entry.isFile() && entry.name.endsWith(".mewl") && !entry.name.endsWith(".tests.mewl"))
+      .map(entry => entry.name);
+    const name = files.length === 1 ? files[0] : files.length > 1 && await vscode.window.showQuickPick(files, {
+      placeHolder: "Open a Mewl application",
+    });
+    if (name) { await vscode.window.showTextDocument(vscode.Uri.file(path.join(folder, name))); }
+  }
+
+  async function codeCheck() {
+    const active = vscode.window.activeTextEditor?.document;
+    const folder = await workspaceProject(active);
+    if (!folder) { return; }
+    const defaultPolicy = path.join(folder, "api-checks.yaml");
+    const policy = existsSync(defaultPolicy) ? vscode.Uri.file(defaultPolicy)
+      : (await vscode.window.showOpenDialog({
+        defaultUri: vscode.Uri.file(folder),
+        filters: { YAML: ["yaml", "yml"] },
+        openLabel: "Choose Mewl check policy",
+      }))?.[0];
+    if (policy) { await runProjectCommand("Running best-practice checks", ["check", "--file", policy.fsPath], active, folder); }
+  }
+
+  async function uninstall() {
+    try {
+      const managed = await runtime.hasManaged();
+      const choice = await vscode.window.showWarningMessage("Uninstall Mewl for VS Code?", {
+        modal: true,
+        detail: managed
+          ? "Choose whether to also remove the CLI installed by the extension. Your projects and connector models are kept."
+          : "The extension will be removed. Any CLI you installed separately is kept.",
+      }, ...(managed ? ["Remove Extension and CLI", "Keep CLI"] : ["Uninstall Extension"]));
+      if (!choice) { return; }
+      if (choice === "Remove Extension and CLI") {
+        for (const document of vscode.workspace.textDocuments) { cancel(document.uri); }
+        await runtime.remove();
+      }
+      await vscode.commands.executeCommand("workbench.extensions.uninstallExtension", context.extension.id);
+    } catch (error) {
+      output.appendLine("Uninstall: " + error.message);
+      vscode.window.showErrorMessage("Mewl uninstall could not finish. See the Mewl output channel.");
+    }
+  }
+
+  async function setupCli() {
+    try {
+      await runtime.reinstall();
+      if (runtime.executable !== "mewl") {
+        vscode.window.showInformationMessage("The bundled Mewl CLI is ready.");
+      } else {
+        vscode.window.showInformationMessage("Mewl uses the CLI on PATH or the path in mewl.executable. Platform VSIX releases include a CLI.");
+      }
+      refresh();
+    } catch (error) {
+      output.appendLine("CLI setup: " + error.message);
+      vscode.window.showErrorMessage("Mewl CLI setup failed. See the Mewl output channel.");
+    }
+  }
 
   function cancel(uri) {
     const job = pending.get(uri.toString());
@@ -174,11 +297,10 @@ function activate(context) {
 
   async function install(uri) {
     const document = uri
-      ? vscode.workspace.textDocuments.find(open => open.uri.toString() === uri)
+      ? vscode.workspace.textDocuments.find(open => open.uri.toString() === uri.toString())
       : vscode.window.activeTextEditor?.document;
     if (!document || !isApplication(document)) {
-      vscode.window.showWarningMessage("Open a Mewl application YAML file to install its dependencies.");
-      return;
+      return appCommand("Installing dependencies", "install");
     }
     const succeeded = await vscode.window.withProgress({
       location: vscode.ProgressLocation.Notification,
@@ -385,6 +507,18 @@ function activate(context) {
 
   const watcher = vscode.workspace.createFileSystemWatcher("**/{pom.xml,mewl-models.json,rusty-models.json}");
   context.subscriptions.push(diagnostics, output, watcher,
+    vscode.commands.registerCommand("mewl.initialize", initialize),
+    vscode.commands.registerCommand("mewl.generate", () => appCommand("Generating project", "generate")),
+    vscode.commands.registerCommand("mewl.validate", () => appCommand("Validating project", "validate")),
+    vscode.commands.registerCommand("mewl.format", () => {
+      if (vscode.window.activeTextEditor?.document.languageId === "mewl") {
+        return vscode.commands.executeCommand("editor.action.formatDocument");
+      }
+      vscode.window.showWarningMessage("Open a Mewl document to format it.");
+    }),
+    vscode.commands.registerCommand("mewl.check", codeCheck),
+    vscode.commands.registerCommand("mewl.uninstall", uninstall),
+    vscode.commands.registerCommand("mewl.setupCli", setupCli),
     vscode.commands.registerCommand("mewl.refresh", refresh),
     vscode.commands.registerCommand("mewl.install", install),
     vscode.commands.registerCommand("mewl.openModel", openModel),
@@ -489,8 +623,9 @@ function activate(context) {
       diagnosticFixes.delete(document.uri.toString());
       diagnostics.delete(document.uri);
     }),
-    vscode.workspace.onDidChangeConfiguration(event => {
+    vscode.workspace.onDidChangeConfiguration(async event => {
       if (event.affectsConfiguration("mewl")) {
+        if (event.affectsConfiguration("mewl.executable")) { await ensureCli(); }
         refresh();
       }
     }),
