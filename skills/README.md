@@ -17,28 +17,25 @@ The install includes the authoring, syntax, CLI, API checks, application practic
 
 ## Copy it manually
 
-Copy the skill, repository Markdown docs, and linked examples into the appropriate location in the Mule project. Use one location per agent.
+Use the CLI to build the self-contained skill bundle, then copy it to your agent’s project skill directory. This keeps the local links, examples, and templates together.
 
 | Agent | Project skill location |
 | --- | --- |
-| Codex | `.agents/skills/mewl/` · [Codex skills](https://developers.openai.com/codex/skills/) |
+| Codex | `.agents/skills/mewl/` · [Codex skills](https://learn.chatgpt.com/docs/build-skills) |
 | Claude Code | `.claude/skills/mewl/` · [Claude Code skills](https://code.claude.com/docs/en/skills) |
 | Cline | `.cline/skills/mewl/` · [Cline skills](https://docs.cline.bot/customization/skills) |
 | Mistral Vibe | `.vibe/skills/mewl/` · [Mistral Vibe project skills](https://github.com/mistralai/mistral-vibe/tree/main/.vibe/skills) |
-| GitHub Copilot | `.github/skills/mewl/` · [Copilot skills](https://docs.github.com/en/copilot/concepts/agents/about-agent-skills) |
+| GitHub Copilot | `.github/skills/mewl/` · [Copilot skills](https://docs.github.com/en/copilot/concepts/customizations/agent-skills) |
 | Other agents | Use the agent’s documented skill directory or ask it to read `skills/mewl/SKILL.md` in the project. |
 
-For example, run this from the Mewl repository after replacing `/path/to/mule-project` with your project directory.
+For example, run this after replacing the destination with the appropriate location from the table.
 
 ```sh
-skill_dir=/path/to/mule-project/.agents/skills/mewl
-mkdir -p "$skill_dir/docs" "$skill_dir/sample/resources/dw" "$skill_dir/sample/apikit/resources/api"
-cp -R skills/mewl/. "$skill_dir/"
-cp docs/*.md "$skill_dir/docs/"
-cp api-checks.yaml "$skill_dir/"
-cp sample/sample.mewl "$skill_dir/sample/"
-cp sample/resources/dw/health-check.dwl "$skill_dir/sample/resources/dw/"
-cp sample/apikit/resources/api/sample.raml "$skill_dir/sample/apikit/resources/api/"
+skill_dir=/path/to/mule-project/.cline/skills/mewl
+stage=$(mktemp -d)
+mewl . --name skill-bundle --output "$stage" --codex
+mkdir -p "$skill_dir"
+cp -Rn "$stage/.agents/skills/mewl/." "$skill_dir/"
 ```
 
 Start a new agent session in the Mule project and try this prompt.

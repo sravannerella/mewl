@@ -90,7 +90,7 @@ fn attributes(body: Map<Value>) -> Result<Map<String>> {
             Value::String(value) => value,
             Value::Bool(value) => value.to_string(),
             Value::Number(value) => value.to_string(),
-            _ => anyhow::bail!("Attribute {name} expects a string, number, or boolean"),
+            _ => anyhow::bail!("Attribute {name} expects a string, number, or boolean. Define nested components under a sibling `children:` list."),
         };
         Ok((name, text))
     }).collect()
@@ -282,7 +282,7 @@ pub(super) fn lower(component: String, mut body: Map<Value>) -> Result<Node> {
             children.push(node("core:error-handler", Map::new(), handlers));
         }
     }
-    let attrs = attributes(body)?;
+    let attrs = attributes(body).map_err(|error| anyhow::anyhow!("`{canonical}`: {error}"))?;
     Ok(node(&canonical, attrs, children))
 }
 

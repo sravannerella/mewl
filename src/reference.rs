@@ -26,6 +26,9 @@ pub(super) fn syntax(topic: Option<&str>) -> Result<()> {
 
 #[derive(Args)]
 pub(super) struct ModelArgs {
+    /// Print the absolute path to the connector model database.
+    #[arg(long, exclusive = true)]
+    cache_path: bool,
     /// Use the connector models from a prepared Mule project.
     #[arg(long)]
     project: Option<PathBuf>,
@@ -65,6 +68,10 @@ struct ModelInput {
 }
 
 pub(super) fn model(args: ModelArgs) -> Result<()> {
+    if args.cache_path {
+        println!("{}", models::home()?.join("models.sqlite3").display());
+        return Ok(());
+    }
     let mut project = args.project;
     let filtered = args.module.is_some() || args.search.is_some() || args.role.is_some() || args.component.is_some();
     let input: Option<ModelInput> = if let Some(file) = &args.file {

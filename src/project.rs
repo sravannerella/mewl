@@ -1040,13 +1040,15 @@ pub(super) fn add_agent_guides(
     agents: AgentSetup,
     files: &mut Map<Vec<u8>>,
 ) -> Result<()> {
+    // Source links point to repository docs. In an installed skill the same docs
+    // are bundled beside SKILL.md.
+    let skill = include_str!("../skills/mewl/SKILL.md").replace("](../../docs/", "](docs/");
+    let architecture = include_str!("../skills/mewl/references/api-led-architecture.md")
+        .replace("](../../../docs/", "](../docs/");
     let skill_files: &[(&str, &[u8])] = &[
-        ("SKILL.md", include_bytes!("../skills/mewl/SKILL.md")),
+        ("SKILL.md", skill.as_bytes()),
         ("references/workflows.md", include_bytes!("../skills/mewl/references/workflows.md")),
-        (
-            "references/api-led-architecture.md",
-            include_bytes!("../skills/mewl/references/api-led-architecture.md"),
-        ),
+        ("references/api-led-architecture.md", architecture.as_bytes()),
         ("docs/application-checks.md", include_bytes!("../docs/application-checks.md")),
         ("docs/authoring.md", include_bytes!("../docs/authoring.md")),
         ("docs/apikit-errors.md", include_bytes!("../docs/apikit-errors.md")),

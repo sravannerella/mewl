@@ -21,7 +21,9 @@ Open the Command Palette and type `Mewl`. You can also type `>Mewl` in Quick Ope
 | **Mewl: Code Check** | Runs API best-practice checks using the project’s `.mewl/api-checks.yaml` or a selected YAML policy. |
 | **Mewl: Uninstall** | Uninstalls the extension and asks whether to remove its managed CLI. |
 
-Press **Ctrl+Space** for suggestions. Use the book icon to search the connector model, or hover over a pinned dependency and choose **Remember By** to save a nickname.
+Press **Ctrl+Space** for suggestions. Hover over a config for a connection example and a link to its model docs. The book icon opens the connector model. Use **Home** in a component page to return to the connector list and saved nicknames.
+
+Successful installs refresh diagnostics and open model docs. For terminal installs, run the same CLI with the same `MEWL_HOME` as VS Code uses so both see the same cache. Use **Remember By** on a pinned dependency to save a nickname.
 
 Use the **Mewl: Uninstall** command to choose whether to delete the managed CLI. The standard VS Code Extensions uninstall action cannot ask about CLI cleanup and keeps that installation.
 

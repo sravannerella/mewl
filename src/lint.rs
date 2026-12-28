@@ -5,6 +5,8 @@ use super::{
 };
 use anyhow::{bail, Result};
 use serde::Serialize;
+
+mod config_shape;
 use std::{
     collections::BTreeSet,
     fs,
@@ -821,8 +823,10 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
             Ok(app) => app,
             Err(error) => {
                 if let Ok(value) = serde_yaml::from_slice(&bytes) {
-                    let diagnostics = handler_diagnostics(&value, "");
+                    let mut diagnostics = handler_diagnostics(&value, "");
+                    diagnostics.extend(config_shape::diagnostics(&value, project));
                     if !diagnostics.is_empty() {
+                        super::lint_locations::annotate(&bytes, &mut diagnostics);
                         return Ok((diagnostics, 0));
                     }
                 }

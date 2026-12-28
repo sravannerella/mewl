@@ -24,15 +24,20 @@ fn init(directory: &Path, args: &[&str]) -> String {
 }
 
 fn verify_skill(path: &Path) {
-    for (file, expected) in [
-        ("SKILL.md", include_str!("../skills/mewl/SKILL.md")),
-        (
-            REFERENCE,
-            include_str!("../skills/mewl/references/workflows.md"),
-        ),
-    ] {
-        assert_eq!(fs::read_to_string(path.join(file)).unwrap(), expected);
-    }
+    let skill = fs::read_to_string(path.join("SKILL.md")).unwrap();
+    assert!(skill.contains("](docs/authoring.md)"));
+    assert!(skill.contains("](docs/project-checks.md#configure-a-starter-logger)"));
+    let architecture = fs::read_to_string(path.join("references/api-led-architecture.md")).unwrap();
+    assert!(architecture.contains("](../docs/apikit-errors.md)"));
+    assert!(path.join("docs/authoring.md").is_file());
+    assert!(path.join("docs/project-checks.md").is_file());
+    assert!(path.join("docs/apikit-errors.md").is_file());
+    assert!(path.join("src/templates/api/error-handler.mewl").is_file());
+    assert!(path.join("src/templates/api/apikit-error.dwl").is_file());
+    assert_eq!(
+        fs::read_to_string(path.join(REFERENCE)).unwrap(),
+        include_str!("../skills/mewl/references/workflows.md")
+    );
 }
 
 #[test]

@@ -92,3 +92,35 @@ configs:
     assert!(message.contains("Attribute algorithm"), "{diagnostic}");
     assert!(diagnostic["line"].as_u64().unwrap() >= 8, "{diagnostic}");
 }
+
+#[test]
+fn unsupported_connection_map_points_to_the_configuration_key() {
+    let project = tempfile::tempdir().unwrap();
+    let input = project.path().join("application.mewl");
+    std::fs::write(
+        &input,
+        r#"name: example
+group: com.example
+version: "1.0.0"
+configs:
+  components:
+    - stripe:config:
+        name: payments
+        connection:
+          api-key-connection: { authorization: "${payments.key}" }
+"#,
+    ).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_mewl"))
+        .args(["validate", "--json"])
+        .arg(&input)
+        .env("MEWL_HOME", project.path().join("cache"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "config-nested-attribute");
+    assert_eq!(diagnostic["line"], 8);
+    assert_eq!(diagnostic["path"], serde_json::json!(["configs", "components", 0, "stripe:config", "connection"]));
+    assert!(diagnostic["message"].as_str().unwrap().contains("sibling `children:` list"));
+}

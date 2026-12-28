@@ -9,14 +9,16 @@ Use the project’s `.mewl` file as the source for the Mule XML files it manages
 
 ## Local documentation
 
-Start with the reference that matches the task. Paths below are relative to the installed skill folder. When working directly in the Mewl source repository, use its root `docs/` directory for these guides.
+Start with the reference that matches the task. The CLI bundles these guides with the installed skill so agents can read them locally.
 
 | Task | Read |
 | --- | --- |
-| Author or fix shorthand YAML, DataWeave, or flow wiring | [Authoring guide](docs/authoring.md) and [syntax examples](docs/syntax.md) |
-| Scaffold, install dependencies, validate, or generate | [CLI reference](docs/cli.md) and [workflow recipes](references/workflows.md) |
-| Build or modify an HTTP API | [API-led architecture](references/api-led-architecture.md), [application practices](docs/application-checks.md), and [project checks and defaults](docs/project-checks.md) |
-| Generate MUnit tests when requested | [MUnit guide](docs/munit.md) |
+| Author or fix shorthand YAML, DataWeave, or flow wiring | [Authoring guide](../../docs/authoring.md) and [syntax examples](../../docs/syntax.md) |
+| Scaffold, install dependencies, validate, or generate | [CLI reference](../../docs/cli.md) and [workflow recipes](references/workflows.md) |
+| Build or modify an HTTP API | [API-led architecture](references/api-led-architecture.md), [application practices](../../docs/application-checks.md), and [project checks and defaults](../../docs/project-checks.md) |
+| Configure APIKit error handling | [Reusable APIKit handler and DataWeave](../../docs/apikit-errors.md) |
+| Check an API contract | [API governance rules](../../docs/check-practices.md) and [project rule setup](../../docs/project-checks.md#add-project-rules) |
+| Generate MUnit tests when requested | [MUnit guide](../../docs/munit.md) |
 
 Use the bundled examples and the installed connector model for implementation details. Consult vendor documentation when the required metadata is missing locally.
 
@@ -48,7 +50,7 @@ Use the bundled examples and the installed connector model for implementation de
 - Use Try for connector-level recovery or error mapping. For other failures, use the flow's existing handler. For a policy shared by multiple flows, define a named global error handler and use `on_error_ref`. Use `on_error` for an inline handler on a flow or inside Try. Read `mewl syntax on_error` for the exact syntax. Use `routes` for Scatter-Gather and First Successful. A subflow has no source or local error handler.
 - Use a single Transform Message per stage for independent variables. Combine successive Set Variable steps and variable-only transforms. When a flow reads several values together, group them in a DataWeave object such as `requestParams` with `page`, `pageSize`, and `sortField`. Keep separate steps for dependent outputs. Use meaningful names such as `soqlQuery` and `query-salesforce-records`, and set a short `display` when the generated Studio label needs more context. Keep literals and DataWeave of up to three lines of logic inline and use `.dwl` files for longer or reusable scripts. See `mewl syntax transform`.
 - Read `.mewl/defaults.yaml` or run `mewl defaults` before choosing an API format, environment list, or response structure. Use the existing API contract for any published behavior. Keep shared runtime settings in `common.yaml` and environment-specific values in the corresponding files. For credentials, follow the [secret handling instructions](references/workflows.md#handle-secrets).
-- Use the configured `logger` operation in `.mewl/defaults.yaml` when authoring new logs. Carry over its dependency, parameter mappings, and config reference. Verify the operation with `mewl model`. [Logger defaults](docs/project-checks.md#configure-a-starter-logger)
+- Use the configured `logger` operation in `.mewl/defaults.yaml` when authoring new logs. Carry over its dependency, parameter mappings, and config reference. Verify the operation with `mewl model`. [Logger defaults](../../docs/project-checks.md#configure-a-starter-logger)
 - Set root `api: true` when building an HTTP API. Use one HTTP listener entry flow per APIKit configuration and dispatch all that contract's routes through its router, including health. Run `mewl validate <project.mewl> --json` and require it to pass before generating. Follow the [APIKit workflow](references/api-led-architecture.md#build-an-http-api) and the bundled application practices.
 
 Use the installed connector model for names, types, required fields, allowed children, and configuration references. Use project tests or runtime evidence for behavior that static validation cannot establish.
