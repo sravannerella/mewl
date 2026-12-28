@@ -5,16 +5,16 @@ Use the scope requested. A request to build a Salesforce System API is one appli
 ## Build an HTTP API
 
 1. Start with the RAML or OpenAPI contract. Use the requested format or the one already in the project. When neither is specified, use the OAS starter and state that choice. Declare the public methods and paths, input parameters, response schemas, and errors, including the required health endpoint.
-2. In a new directory, use `mewl . -c --with-api OAS` or `--with-api RAML`. If a source-only starter already exists from `mewl . -c`, keep its `.mewl` file and configuration. Add the contract to `resources/api/`, the pinned APIKit dependency, and the named APIKit config shown below. Apply equivalent edits to imported project sources when updating an existing Mule app. Review any existing contract before replacing it.
-3. Wire one HTTP listener to the APIKit router with the matching config reference. A listener on `/api/v1/*` pairs with an API base path of `/api/v1` and a contract resource of `/health`. Update the resolved listener path in `common.yaml` if it still points at a health-only path. Move the health logic behind APIKit and add a native dispatch flow per operation. For example, `get:\health:salesforce-sapi-api` points to the health implementation. Use a plain or single-quoted YAML scalar for the flow name. Route business operations to flows under `implementation/`.
+2. In a new application, use `mewl . --name "Salesforce System API" -c --with-api OAS` or choose `--with-api RAML`. Substitute the name from the request. If a source-only starter already exists, use the [application naming guidance](../SKILL.md#check-the-application-and-its-name). Add the contract to `resources/api/`, the pinned APIKit dependency, and the named APIKit config shown below. Review an existing contract before replacing it.
+3. Wire one HTTP listener to the APIKit router with the matching config reference. A listener on `/api/v1/*` pairs with an API base path of `/api/v1` and a contract resource of `/health`. Update the resolved listener path in `common.yaml` if it still points at a health-only path. Move the health logic behind APIKit and add a native dispatch flow per operation. For example, `get:\health:salesforce-system-api-api` points to the health implementation. Use a plain or single-quoted YAML scalar for the flow name. Route business operations to flows under `implementation/`.
 4. Before generation, trace every public operation from the contract through the listener, router, APIKit config, dispatch flow, and implementation. Check that the spec resource exists and the resolved listener path matches the base path. Run `mewl validate --json` and `mewl generate --dry-run --json`, then confirm the resulting XML has the APIKit wiring. A green validation result alone does not establish that an APIKit config or router was authored.
 
 Add this component under `configs.components`, adapting the name and resource path. Use `httpStatus` and `outboundHeaders` consistently in the listener's success and error responses.
 
 ```yaml
 - apikit:config:
-    name: salesforce-sapi-api
-    api: api/salesforce-sapi.yaml
+    name: salesforce-system-api-api
+    api: api/salesforce-system-api.yaml
     outboundHeadersMapName: outboundHeaders
     httpStatusVarName: httpStatus
 ```

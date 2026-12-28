@@ -91,6 +91,7 @@ enum Command {
     #[command(name = ".")]
     #[command(after_help = "Examples:\n  mewl . -n order-api -c -i --codex\n  mewl . --claude")]
     Init {
+        /// Set the name of a new application and derive its file names.
         #[arg(short = 'n', long, alias = "projectName", conflicts_with = "projects")]
         name: Option<String>,
         /// Repeat for each project. Format: "NAME[=PATH] with CONNECTOR[,CONNECTOR...]"

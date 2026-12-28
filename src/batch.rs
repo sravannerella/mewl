@@ -136,7 +136,7 @@ pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common:
             project::add_starter_config(&mut app, &mut files)?;
         }
         if let Some(api) = api {
-            project::add_starter_api(&mut app, &mut files, api)?;
+            project::add_starter_api(&mut app, &mut files, api, None)?;
         }
         let filename = format!("{name}.mewl");
         let yaml = serde_yaml::to_string(&app)?.into_bytes();

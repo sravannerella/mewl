@@ -93,7 +93,7 @@ fn api_starters_keep_health_path_logs_and_contract_in_sync() {
             if config {
                 add_starter_config(&mut app, &mut files).unwrap();
             }
-            add_starter_api(&mut app, &mut files, kind).unwrap();
+            add_starter_api(&mut app, &mut files, kind, None).unwrap();
             let main = &app.files[0].flows[0];
             let source = main.source.as_ref().unwrap();
             assert_eq!(source.component, "http:listener");

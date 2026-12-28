@@ -795,7 +795,7 @@ pub(super) fn replace_file(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn add_starter_api(app: &mut App, files: &mut Map<Vec<u8>>, api: ApiKind) -> Result<()> {
+pub(super) fn add_starter_api(app: &mut App, files: &mut Map<Vec<u8>>, api: ApiKind, title: Option<&str>) -> Result<()> {
     let api_dependency = "org.mule.modules:mule-apikit-module:1.13.8";
     let mut resolved: App = serde_yaml::from_value(serde_yaml::to_value(&*app)?)?;
     resolved.resolve_dependencies()?;
@@ -807,7 +807,8 @@ pub(super) fn add_starter_api(app: &mut App, files: &mut Map<Vec<u8>>, api: ApiK
         ApiKind::Raml => ("raml", include_str!("templates/api/health.raml")),
         ApiKind::Oas => ("yaml", include_str!("templates/api/health.yaml")),
     };
-    let spec = template.replace("__PROJECT_NAME__", name);
+    let title = serde_json::to_string(title.map(str::trim).unwrap_or(name))?;
+    let spec = template.replace("__PROJECT_NAME__", &title);
     let spec_path = format!("api/{name}.{extension}");
     let config = format!("{name}-api");
     let target = format!(r"get:\health:{config}");
@@ -947,11 +948,24 @@ pub(super) fn add_agent_guides(
 
 pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool, dependencies: &[super::DependencyReference], api: Option<ApiKind>, agents: AgentSetup) -> Result<PathBuf> {
     let project = project.canonicalize()?;
+    let requested_name = project_name.map(starter_slug).transpose()?;
+    let check_name = |existing_name: &str| -> Result<()> {
+        if let Some(requested) = &requested_name {
+            ensure!(
+                requested == existing_name,
+                "This folder already contains Mule application {existing_name:?}. --name {requested:?} only sets the name of a new application."
+            );
+        }
+        Ok(())
+    };
     if let Some(existing) = super::first_document(&project)? {
         let path = project.join(&existing);
         let extension = existing.extension().and_then(|ext| ext.to_str());
         let mewl = extension.is_some_and(|ext| ext.eq_ignore_ascii_case("mewl"));
         if mewl || super::load::<App>(&path).is_ok() {
+            if requested_name.is_some() {
+                check_name(&super::load::<App>(&path)?.name)?;
+            }
             ensure!(api.is_none(), "--with-api requires a new starter project");
             let mut files = Map::new();
             let update = if with_config || !dependencies.is_empty() {
@@ -989,6 +1003,7 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
         let mut app = super::import::application(&files, &registry)
             .context("Could not import this Mule project into shorthand")?;
         super::xml_name(&app.name).context("Invalid Maven artifactId for the .mewl filename")?;
+        check_name(&app.name)?;
         merge_dependencies(&mut app, dependencies)?;
         let filename = format!("{}.mewl", app.name);
         let mut output = Map::new();
@@ -1003,7 +1018,7 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
     }
 
     ensure!(!project.join("pom.xml").exists(), "No Mule XML found in the existing Maven project.");
-    let slug = project_name.map(starter_slug).transpose()?
+    let slug = requested_name
         .or_else(|| project.file_name().and_then(|name| name.to_str()).and_then(|name| starter_slug(name).ok()))
         .unwrap_or_else(|| "sample".into());
     let (mut app, mut files) = starter(&slug)?;
@@ -1012,7 +1027,7 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
         add_starter_config(&mut app, &mut files)?;
     }
     if let Some(api) = api {
-        add_starter_api(&mut app, &mut files, api)?;
+        add_starter_api(&mut app, &mut files, api, project_name)?;
     }
     let filename = format!("{}.mewl", app.name);
     files.insert(filename.clone(), serde_yaml::to_string(&app)?.into_bytes());

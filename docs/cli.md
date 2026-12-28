@@ -8,7 +8,7 @@ Use `mewl check --file api-checks.yaml` to check RAML or OpenAPI against pinned 
 
 ## Generate or update a project
 
-1. Run `mewl . --name order-api` to start a project, or run `mewl .` beside an existing project's `pom.xml` and `src/main/mule` to import its flows.
+1. For a new application, pass the requested name explicitly. For example, `mewl . --name "Salesforce System API" --with-api OAS` uses the `salesforce-system-api` slug for the source file, Maven artifact ID, main XML, and specification filename, regardless of the folder name. The contract title keeps the supplied name. Run `mewl .` beside an existing project's `pom.xml` and `src/main/mule` to import its flows under its current identity.
 2. Edit `order-api.mewl` and its referenced resources. Keep the project's pinned connector versions unless the change requires a different version.
 3. Run `mewl install order-api.mewl` when dependencies are new or changed. Use `mewl model --file order-api.mewl --module http --role config` to find configuration components and `mewl model --file order-api.mewl --component http:listener-config` for details. Read `mewl syntax` for the authoring structure.
 4. Run `mewl validate order-api.mewl --json` and fix the reported diagnostics. Then run `mewl generate order-api.mewl` and review the XML, POM, and resource changes.
