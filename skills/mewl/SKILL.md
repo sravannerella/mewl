@@ -7,6 +7,19 @@ description: Author, import, validate, and generate MuleSoft Mule applications a
 
 Use the project’s `.mewl` file as the source for the Mule XML files it manages. Mewl resolves connector metadata, validates the shorthand, and generates XML deterministically.
 
+## Local documentation
+
+Start with the reference that matches the task. Paths below are relative to the installed skill folder. When working directly in the Mewl source repository, use its root `docs/` directory for these guides.
+
+| Task | Read |
+| --- | --- |
+| Author or fix shorthand YAML, DataWeave, or flow wiring | [Authoring guide](docs/authoring.md) and [syntax examples](docs/syntax.md) |
+| Scaffold, install dependencies, validate, or generate | [CLI reference](docs/cli.md) and [workflow recipes](references/workflows.md) |
+| Build or modify an HTTP API | [API-led architecture](references/api-led-architecture.md), [application practices](docs/application-checks.md), and [API contract checks](docs/check-practices.md) |
+| Generate MUnit tests when requested | [MUnit guide](docs/munit.md) |
+
+Use the bundled examples and the installed connector model for implementation details. Consult vendor documentation when the required metadata is missing locally.
+
 ## Choose the scope before implementing
 
 - **One application.** If the request targets a particular Mule app, flow, endpoint, or API layer, work in that application's project. Use `mewl . --name <name>` when it needs a new directory.

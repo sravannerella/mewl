@@ -13,9 +13,11 @@ mewl . --claude  # .claude/skills/mewl/
 
 `--codex` and its alias `--agents` create a project-local `AGENTS.md` that points to the skill when there is no existing agent guide. The flags can be combined, work with batch initialization, and preserve existing guides and skill files.
 
+The install includes the authoring, syntax, CLI, API checks, application practices, and MUnit docs under `docs/`, plus the examples those pages refer to. Rerun the setup command to add missing docs to an existing install. Review and update the installed `SKILL.md` if you want the new documentation index in a previously installed skill.
+
 ## Copy it manually
 
-Copy the entire `skills/mewl` directory, including `references/`, to the appropriate location in the Mule project. Use one location per agent to avoid duplicate entries.
+Copy the skill, repository Markdown docs, and linked examples into the appropriate location in the Mule project. Use one location per agent.
 
 | Agent | Project skill location |
 | --- | --- |
@@ -29,8 +31,14 @@ Copy the entire `skills/mewl` directory, including `references/`, to the appropr
 For example, run this from the Mewl repository after replacing `/path/to/mule-project` with your project directory.
 
 ```sh
-mkdir -p /path/to/mule-project/.agents/skills/mewl
-cp -R skills/mewl/. /path/to/mule-project/.agents/skills/mewl/
+skill_dir=/path/to/mule-project/.agents/skills/mewl
+mkdir -p "$skill_dir/docs" "$skill_dir/sample/resources/dw" "$skill_dir/sample/apikit/resources/api"
+cp -R skills/mewl/. "$skill_dir/"
+cp docs/*.md "$skill_dir/docs/"
+cp api-checks.yaml "$skill_dir/"
+cp sample/sample.mewl "$skill_dir/sample/"
+cp sample/resources/dw/health-check.dwl "$skill_dir/sample/resources/dw/"
+cp sample/apikit/resources/api/sample.raml "$skill_dir/sample/apikit/resources/api/"
 ```
 
 Start a new agent session in the Mule project and try this prompt.

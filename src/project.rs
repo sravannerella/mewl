@@ -861,13 +861,23 @@ pub(super) fn add_agent_guides(
     agents: AgentSetup,
     files: &mut Map<Vec<u8>>,
 ) -> Result<()> {
-    let skill_files: [(&str, &[u8]); 3] = [
+    let skill_files: &[(&str, &[u8])] = &[
         ("SKILL.md", include_bytes!("../skills/mewl/SKILL.md")),
         ("references/workflows.md", include_bytes!("../skills/mewl/references/workflows.md")),
         (
             "references/api-led-architecture.md",
             include_bytes!("../skills/mewl/references/api-led-architecture.md"),
         ),
+        ("docs/application-checks.md", include_bytes!("../docs/application-checks.md")),
+        ("docs/authoring.md", include_bytes!("../docs/authoring.md")),
+        ("docs/check-practices.md", include_bytes!("../docs/check-practices.md")),
+        ("docs/cli.md", include_bytes!("../docs/cli.md")),
+        ("docs/munit.md", include_bytes!("../docs/munit.md")),
+        ("docs/syntax.md", include_bytes!("../docs/syntax.md")),
+        ("api-checks.yaml", include_bytes!("../api-checks.yaml")),
+        ("sample/sample.mewl", include_bytes!("../sample/sample.mewl")),
+        ("sample/resources/dw/health-check.dwl", include_bytes!("../sample/resources/dw/health-check.dwl")),
+        ("sample/apikit/resources/api/sample.raml", include_bytes!("../sample/apikit/resources/api/sample.raml")),
     ];
     let mut skill_links = Vec::new();
     for (enabled, location, label) in [
@@ -877,7 +887,7 @@ pub(super) fn add_agent_guides(
         if !enabled {
             continue;
         }
-        for (relative, contents) in skill_files {
+        for &(relative, contents) in skill_files {
             let name = format!("{location}/{relative}");
             let path = output_path(project, &name)?;
             match fs::symlink_metadata(&path) {
