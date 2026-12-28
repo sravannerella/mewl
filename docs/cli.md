@@ -6,6 +6,8 @@ Maven and JDK 17 or newer are needed to resolve connector dependencies and load 
 
 Use `mewl check --file api-checks.yaml` to check RAML or OpenAPI against pinned Exchange rules. Add `--json` for machine-readable results. See the [API checks catalog](check-practices.md) for rule IDs and setup requirements.
 
+For HTTP APIs, use root `api: true` to require APIKit wiring even before a contract exists. API starters set it automatically. Validation also recognizes a local API contract paired with an HTTP listener. Both `mewl validate` and `mewl generate` check for a reachable router, multiple listener entry flows for the same APIKit configuration, and overlapping listener routes.
+
 ## Project defaults
 
 Place `mewl.defaults.yaml` beside the application's `.mewl` source. For a new application, create it in the destination folder before running `mewl .`.

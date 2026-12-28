@@ -717,6 +717,8 @@ struct App {
     name: String,
     group: String,
     version: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    api: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     dependencies: Vec<DependencyReference>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]

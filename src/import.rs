@@ -71,6 +71,7 @@ pub(super) fn application(
             .with_context(|| format!("Cannot represent POM {key} as a literal YAML value"))
     };
     let mut app = App {
+        api: false,
         format_version: 1,
         name: coordinate("artifactId")?,
         group: coordinate("groupId")?,
@@ -117,6 +118,8 @@ pub(super) fn application(
             }
         }
     }
+    let api = app.configuration_nodes().any(|node| node.component == "apikit:config");
+    app.api = api;
     lint::check(&mut app, registry, None)?;
     let generated = super::render_application(&app, registry, Map::new())?;
     for (name, original) in files

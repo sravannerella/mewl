@@ -4,6 +4,7 @@
     "name": { "type": "String", "description": "Maven artifact ID and project name." },
     "group": { "type": "String", "description": "Maven group ID." },
     "version": { "type": "String", "description": "Maven project version." },
+    "api": { "type": "Boolean", "description": "Require APIKit wiring for this HTTP API, including before its contract exists." },
     "dependencies": { "type": "Array", "description": "Connector nicknames, nickname:version overrides, or pinned Maven coordinates." },
     "configs": { "type": "Object", "description": "Named global connector and runtime configurations shared by flows." },
     "files": { "type": "Array", "description": "Groups flows and configurations into generated Mule XML files." },

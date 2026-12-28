@@ -10,11 +10,11 @@ pub(super) const SECURE_ENV_FILE: &str = "config/secure-${mule.env}.yaml";
 pub(super) const SECURE_GROUP: &str = "com.mulesoft.modules";
 pub(super) const SECURE_ARTIFACT: &str = "mule-secure-configuration-property-module";
 
-fn environment_paths<'a>(pattern: &'a str, defaults: &'a InitDefaults) -> impl Iterator<Item = String> + 'a {
+pub(super) fn environment_paths<'a>(pattern: &'a str, defaults: &'a InitDefaults) -> impl Iterator<Item = String> + 'a {
     defaults.environments.iter().map(move |environment| pattern.replace(ENV_SELECTOR, environment))
 }
 
-fn is_environment_file(path: &str) -> bool {
+pub(super) fn is_environment_file(path: &str) -> bool {
     path.contains(ENV_SELECTOR) && !path.replace(ENV_SELECTOR, "").contains("${") && !path.starts_with("#[")
 }
 

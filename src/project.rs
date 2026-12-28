@@ -829,6 +829,7 @@ steps:
 "
     ))?);
     files.insert(format!("resources/{spec_path}"), spec.into_bytes());
+    app.api = true;
     Ok(())
 }
 

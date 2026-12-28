@@ -191,6 +191,8 @@ Use `ee:dynamic-evaluate` to evaluate a trusted DataWeave script selected by an 
 
 ## apikit
 
+Set root `api: true` to require a named APIKit config and an HTTP entry flow that reaches its router. Mewl sets this flag when you initialize with `--with-api`. Use one HTTP listener per APIKit config. Contract operations live in dispatch and implementation flows without separate listeners.
+
 The APIKit starter uses a listener and router in the main flow. APIKit dispatches to a flow named by the HTTP method, resource path, and APIKit config name. For example, `get:\health:sample-api` handles `GET /health` for the `sample-api` config. Keep the backslash in the YAML flow name. Use a plain or single-quoted scalar.
 
 ```yaml
