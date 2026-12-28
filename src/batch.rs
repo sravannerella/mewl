@@ -132,6 +132,7 @@ pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common:
             );
             (serde_yaml::from_str::<App>(&yaml)?, Map::new())
         };
+        app.group = defaults.group_id.clone();
         project::merge_dependencies(&mut app, common)?;
         project::merge_dependencies(&mut app, &dependencies)?;
         if with_config {
@@ -161,6 +162,7 @@ pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common:
             name,
             directory.display()
         );
+        project::add_starter_gitignore(&directory, &mut files)?;
         files.insert(filename.clone(), yaml);
         files.extend(guides);
         starters.push((directory, Some(filename), files));

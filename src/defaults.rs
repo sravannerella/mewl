@@ -8,6 +8,8 @@ pub(super) const FILE: &str = "mewl.defaults.yaml";
 #[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct InitDefaults {
+    #[serde(alias = "groupId")]
+    pub(super) group_id: String,
     pub(super) environments: Vec<String>,
     pub(super) default_environment: Option<String>,
     pub(super) api_format: Option<ApiKind>,
@@ -26,6 +28,7 @@ pub(super) enum ResponseStructure {
 impl Default for InitDefaults {
     fn default() -> Self {
         Self {
+            group_id: "com.example".into(),
             environments: ENVIRONMENTS.map(str::to_owned).into(),
             default_environment: None,
             api_format: None,
@@ -44,6 +47,13 @@ impl InitDefaults {
             Err(error) => return Err(error).with_context(|| format!("Read {}", path.display())),
         };
 
+        ensure!(
+            defaults.group_id.split('.').all(|segment| {
+                !segment.is_empty()
+                    && segment.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            }),
+            "{FILE}: group_id must use nonempty Maven group ID segments separated by dots"
+        );
         let mut names = BTreeSet::new();
         ensure!(
             !defaults.environments.is_empty(),

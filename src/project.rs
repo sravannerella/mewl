@@ -85,33 +85,10 @@ pub(super) fn add_project_defaults(
         let input = source.map(|project| project.join(DESCRIPTOR)).filter(|path| path.exists());
         let mut descriptor: serde_json::Value = match input {
             Some(path) => serde_json::from_slice(&fs::read(path)?)?,
-            None => {
-                let pom = roxmltree::Document::parse(std::str::from_utf8(&files["pom.xml"])?)?;
-                fn child<'a, 'input>(node: roxmltree::Node<'a, 'input>, name: &str) -> Option<roxmltree::Node<'a, 'input>> {
-                    node.children().find(|child| child.is_element() && child.tag_name().name() == name)
-                }
-                let root = pom.root_element();
-                let properties = child(root, "properties");
-                let mule_plugin = child(root, "build").and_then(|build| child(build, "plugins"))
-                    .and_then(|plugins| plugins.children().find(|plugin| {
-                        child(*plugin, "artifactId").and_then(|node| node.text()) == Some("mule-maven-plugin")
-                    }));
-                let runtime_setting = mule_plugin.and_then(|plugin| child(plugin, "configuration"))
-                    .and_then(|configuration| child(configuration, "runtimeVersion"))
-                    .and_then(|node| node.text()).map(str::trim);
-                let runtime = runtime_setting.and_then(|value| {
-                    if let Some(key) = value.strip_prefix("${").and_then(|value| value.strip_suffix('}')) {
-                        return properties.and_then(|properties| child(properties, key)).and_then(|node| node.text());
-                    }
-                    Some(value)
-                }).map(str::trim).filter(|version| {
-                    version.starts_with(|c: char| c.is_ascii_digit())
-                        && version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-                });
-                serde_json::json!({"minMuleVersion": runtime.unwrap_or("4.9.0")})
-            }
+            None => serde_json::json!({}),
         };
         let descriptor_fields = descriptor.as_object_mut().context("Expected a Mule artifact JSON object")?;
+        descriptor_fields.entry("minMuleVersion").or_insert_with(|| serde_json::json!("4.10.0"));
         descriptor_fields.entry("javaSpecificationVersions").or_insert_with(|| serde_json::json!(["17"]));
         let properties = descriptor_fields.entry("secureProperties").or_insert_with(|| serde_json::json!([])).as_array_mut()
             .context("secureProperties must be a JSON array")?;
@@ -913,47 +890,37 @@ pub(super) fn add_agent_guides(
         }
         skill_links.push(format!("[{label}]({location}/SKILL.md)"));
     }
-    if agents.codex {
-        match fs::symlink_metadata(project.join("Agent.md")) {
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let mut guide = format!(
-                    "# Working on this Mewl project\n\n\
-                     Use the [project-local Mewl skill](.agents/skills/mewl/SKILL.md) when editing {filename}. \
-                     For an HTTP API, start with the [APIKit contract-first workflow](.agents/skills/mewl/references/api-led-architecture.md#build-an-http-api).\n\n\
-                     Run mewl validate --json before generating Mule XML with mewl generate.\n"
-                );
-                if project.join("AGENT.md").is_file() {
-                    guide.push_str("\nAlso follow the existing [project guidance](AGENT.md).\n");
-                }
-                files.insert("Agent.md".into(), guide.into_bytes());
-            }
+    for name in ["AGENTS.md", "Agent.md", "AGENT.md"] {
+        match fs::symlink_metadata(project.join(name)) {
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-    }
-    match fs::symlink_metadata(project.join("AGENTS.md")) {
-        Ok(_) => return Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
     }
     let skill = if skill_links.is_empty() {
         "Use the installed Mewl skill when available. The CLI also provides authoring guidance with mewl syntax.".into()
     } else {
         format!("Use the project-local Mewl skill for connector lookups and authoring. {}", skill_links.join(" · "))
     };
-    let mut guide = format!(
+    let guide = format!(
         "# Working on this Mewl project\n\n{skill} \
          Edit `{filename}` for changes to the Mule XML files it manages. Keep external DataWeave in resource files.\n\n\
          Run `mewl validate --json` and `mewl generate --dry-run --json` from the project root before applying changes with `mewl generate`. \
          Review the generated diff and run existing Maven and MUnit checks for runtime behavior where available. Create unit tests only when requested.\n\n\
          Run mewl syntax application-checks for the bundled Mule application practices.\n"
     );
-    if agents.codex {
-        guide.push_str("\nSee the [agent setup guide](Agent.md).\n");
-    } else if project.join("AGENT.md").is_file() {
-        guide.push_str("\nAlso follow the existing [project guidance](AGENT.md).\n");
-    }
     files.insert("AGENTS.md".into(), guide.into_bytes());
+    Ok(())
+}
+
+pub(super) fn add_starter_gitignore(project: &Path, files: &mut Map<Vec<u8>>) -> Result<()> {
+    match fs::symlink_metadata(project.join(".gitignore")) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            files.insert(".gitignore".into(), b"/bin/\n/target/\n".to_vec());
+        }
+        Err(error) => return Err(error.into()),
+    }
     Ok(())
 }
 
@@ -1036,6 +1003,7 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
     let (mut app, mut files) = starter(&slug)?;
     merge_dependencies(&mut app, dependencies)?;
     let defaults = InitDefaults::load(&project)?;
+    app.group = defaults.group_id.clone();
     if with_config {
         add_starter_config(&mut app, &mut files, &defaults)?;
     }
@@ -1045,6 +1013,7 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
     let filename = format!("{}.mewl", app.name);
     files.insert(filename.clone(), serde_yaml::to_string(&app)?.into_bytes());
     add_agent_guides(&project, &filename, agents, &mut files)?;
+    add_starter_gitignore(&project, &mut files)?;
     write_into(&project, files)?;
     println!("Created {filename}");
     println!("Run mewl generate {filename} to create the Mule project.");

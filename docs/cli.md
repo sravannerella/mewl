@@ -11,6 +11,7 @@ Use `mewl check --file api-checks.yaml` to check RAML or OpenAPI against pinned 
 Place `mewl.defaults.yaml` beside the application's `.mewl` source. For a new application, create it in the destination folder before running `mewl .`.
 
 ```yaml
+group_id: com.example.integration
 environments: [dev, staging, prod]
 default_environment: staging
 api_format: oas
@@ -19,7 +20,11 @@ response_structure: envelope
 
 Run `mewl defaults` to see the effective values, or use `--project <dir>` to read another folder. With no file, Mewl uses dev, QA, and prod, selects dev, and adds an API contract only when asked. Set `api_format` to `raml` or `oas` to scaffold APIKit by default for new applications. An explicit `--with-api` takes precedence. Use `-c` to create the selected environment files. Existing property values and environment selectors are preserved.
 
+Set `group_id` to set the new application's Maven group. It defaults to `com.example`. For an existing application, the `.mewl` source and POM retain their group.
+
 Use `response_structure` to guide authoring for new business endpoints. `envelope` uses Mewl's standard response, `payload` returns the API payload directly, and `custom` uses the shape defined by the project contract. Apply the chosen shape in both the contract and DataWeave. This setting leaves existing responses and the dedicated health response intact.
+
+New `mule-artifact.json` files use `minMuleVersion: 4.10.0`. Existing descriptors are preserved. New starters ignore `bin/` and `target/` when there is no existing `.gitignore`. If an IDE uses `bin/` for compiled output, set its output directory under `target/` in the IDE's project settings.
 
 ## Generate or update a project
 
@@ -32,7 +37,7 @@ Use `response_structure` to guide authoring for new business endpoints. `envelop
 | --- | --- |
 | `mewl . --name order-api --with-config` | Create a starter and its configuration. Add `--with-api RAML` or `--with-api OAS` for APIKit, `--with-deps <refs>` for comma-separated dependencies, or `--output <dir>` for another directory. |
 | `mewl . -n order-api -c -i` | Create a named starter with config and install its connector dependencies. Short flags are `-n` for `--name`, `-c` for `--with-config`, `-d` for `--with-deps`, `-p` for `--project`, `-o` for `--output`, and `-i` for `--install`. Use `mewl i` to run `mewl install` separately. |
-| `mewl . --codex` | Initialize or reuse the project, create `Agent.md`, and install the skill in `.agents/skills/mewl/`. `--agents` is an alias. |
+| `mewl . --codex` | Initialize or reuse the project, write `AGENTS.md` when there is no existing guide, and install the skill in `.agents/skills/mewl/`. `--agents` is an alias. |
 | `mewl . --claude` | Initialize or reuse the project and install the skill in `.claude/skills/mewl/`. Combine with `--codex` for both. |
 | `mewl . --with-config --with-deps secure-properties:1.3.1` | Run from an existing Mule project. Import or reuse its `.mewl` file, add dependency declarations, and create missing regular and secure environment files. Run `mewl install` and `mewl generate` to apply the changes to the project. |
 | `mewl . --output projects --project "api with http" --project "worker=jobs/worker"` | Start multiple projects. Repeat `--project` using `NAME[=PATH][ with CONNECTOR[,CONNECTOR...]]`. |

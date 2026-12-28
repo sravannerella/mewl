@@ -63,7 +63,9 @@ fn codex_installs_shared_skill_without_generating_mule_xml() {
     assert!(fs::read_to_string(output.join("AGENTS.md"))
         .unwrap()
         .contains(".agents/skills/mewl/SKILL.md"));
-    let guide = output.join("Agent.md");
+    assert!(!output.join("Agent.md").exists());
+    assert!(!output.join("bin").exists());
+    let guide = output.join("AGENTS.md");
     assert!(fs::read_to_string(&guide)
         .unwrap()
         .contains(".agents/skills/mewl/SKILL.md"));
@@ -111,7 +113,8 @@ fn shared_alias_and_claude_install_for_each_batch_project() {
     for directory in ["api", "apps/worker"] {
         verify_skill(&root.join(directory).join(SHARED));
         verify_skill(&root.join(directory).join(CLAUDE));
-        assert!(root.join(directory).join("Agent.md").is_file());
+        assert!(root.join(directory).join("AGENTS.md").is_file());
+        assert!(!root.join(directory).join("Agent.md").exists());
     }
     assert!(!root.join(SHARED).exists());
     assert!(run(root, &["i", "api/api.mewl"]).contains("Installed project dependencies"));

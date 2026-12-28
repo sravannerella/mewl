@@ -11,7 +11,7 @@ mewl . --codex   # .agents/skills/mewl/
 mewl . --claude  # .claude/skills/mewl/
 ```
 
-`--codex` and its alias `--agents` also create a project-local `Agent.md` that points to the skill. The flags can be combined, work with batch initialization, and preserve existing guides and skill files.
+`--codex` and its alias `--agents` create a project-local `AGENTS.md` that points to the skill when there is no existing agent guide. The flags can be combined, work with batch initialization, and preserve existing guides and skill files.
 
 ## Copy it manually
 
