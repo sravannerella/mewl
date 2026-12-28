@@ -1,6 +1,7 @@
 // Maven-first workflow and an intentionally separate structural round-trip DSL.
 // No network calls except the explicit Maven prepare command.
 use super::{digest, esc, load, token, App, Map, Registry, Role, CORE};
+use super::defaults::InitDefaults;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -597,8 +598,8 @@ fn stage_config_file(project: Option<&Path>, files: &mut Map<Vec<u8>>, name: &st
     Ok(())
 }
 
-fn add_environment_config(app: &mut App, project: Option<&Path>, files: &mut Map<Vec<u8>>, common: &[u8]) -> Result<()> {
-    use super::properties::{ENV_FILE, ENV_SELECTOR, ENVIRONMENTS, SECURE_ARTIFACT, SECURE_ENV_FILE, SECURE_GROUP};
+fn add_environment_config(app: &mut App, project: Option<&Path>, files: &mut Map<Vec<u8>>, common: &[u8], defaults: &InitDefaults) -> Result<()> {
+    use super::properties::{ENV_FILE, ENV_SELECTOR, SECURE_ARTIFACT, SECURE_ENV_FILE, SECURE_GROUP};
 
     let regular = app.configuration_nodes().filter(|node| node.is_regular_properties())
         .filter_map(|node| node.property_file()).collect::<Vec<_>>();
@@ -624,7 +625,7 @@ fn add_environment_config(app: &mut App, project: Option<&Path>, files: &mut Map
     if common_managed {
         stage_config_file(project, files, "config/common.yaml", common)?;
     }
-    for environment in ENVIRONMENTS {
+    for environment in &defaults.environments {
         if env_managed {
             stage_config_file(project, files, &ENV_FILE.replace(ENV_SELECTOR, environment), b"{}\n")?;
         }
@@ -633,8 +634,13 @@ fn add_environment_config(app: &mut App, project: Option<&Path>, files: &mut Map
         }
     }
     let mut additions = Vec::new();
+    if add_selector {
+        let environment = serde_json::to_string(defaults.environment())?;
+        additions.push(serde_yaml::from_str(&format!(
+            "global-property: {{ name: mule.env, value: {environment} }}"
+        ))?);
+    }
     for (needed, yaml) in [
-        (add_selector, "global-property: { name: mule.env, value: dev }"),
         (add_env, "configuration-properties: { file: 'config/${mule.env}.yaml' }"),
         (add_common, "configuration-properties: { file: config/common.yaml }"),
         (add_secure, "secure-properties:config: { name: EnvironmentSecrets, file: 'config/secure-${mule.env}.yaml', key: '${mule.key}' }"),
@@ -678,7 +684,7 @@ fn config_components_mut(configs: &mut super::Configs) -> &mut Vec<super::Node> 
     }
 }
 
-pub(super) fn add_starter_config(app: &mut App, files: &mut Map<Vec<u8>>) -> Result<()> {
+pub(super) fn add_starter_config(app: &mut App, files: &mut Map<Vec<u8>>, defaults: &InitDefaults) -> Result<()> {
     let super::Configs::Grouped(configs) = &mut app.configs else {
         bail!("Expected grouped starter configuration");
     };
@@ -704,12 +710,15 @@ pub(super) fn add_starter_config(app: &mut App, files: &mut Map<Vec<u8>>) -> Res
     } else {
         "{}\n"
     };
-    add_environment_config(app, None, files, common.as_bytes())
+    add_environment_config(app, None, files, common.as_bytes(), defaults)
 }
 
-#[derive(Clone, Copy, clap::ValueEnum)]
+#[derive(Clone, Copy, Deserialize, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
 pub(super) enum ApiKind {
+    #[serde(alias = "RAML")]
     Raml,
+    #[serde(alias = "OAS")]
     Oas,
 }
 
@@ -757,7 +766,9 @@ fn edit_application(input: &Path, dependencies: &[super::DependencyReference], w
     let before = serde_yaml::to_value(&app)?;
     merge_dependencies(&mut app, dependencies)?;
     if with_config {
-        add_environment_config(&mut app, Some(super::input_base(input)), files, b"{}\n")?;
+        let base = super::input_base(input);
+        let defaults = InitDefaults::load(base)?;
+        add_environment_config(&mut app, Some(base), files, b"{}\n", &defaults)?;
     }
     let after = serde_yaml::to_value(&app)?;
     if before == after {
@@ -1008,7 +1019,8 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
         let filename = format!("{}.mewl", app.name);
         let mut output = Map::new();
         if with_config {
-            add_environment_config(&mut app, Some(&project), &mut output, b"{}\n")?;
+            let defaults = InitDefaults::load(&project)?;
+            add_environment_config(&mut app, Some(&project), &mut output, b"{}\n", &defaults)?;
         }
         output.insert(filename.clone(), serde_yaml::to_string(&app)?.into_bytes());
         add_agent_guides(&project, &filename, agents, &mut output)?;
@@ -1023,10 +1035,11 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
         .unwrap_or_else(|| "sample".into());
     let (mut app, mut files) = starter(&slug)?;
     merge_dependencies(&mut app, dependencies)?;
+    let defaults = InitDefaults::load(&project)?;
     if with_config {
-        add_starter_config(&mut app, &mut files)?;
+        add_starter_config(&mut app, &mut files, &defaults)?;
     }
-    if let Some(api) = api {
+    if let Some(api) = api.or(defaults.api_format) {
         add_starter_api(&mut app, &mut files, api, project_name)?;
     }
     let filename = format!("{}.mewl", app.name);

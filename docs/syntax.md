@@ -137,20 +137,30 @@ source:
 
 ## transform
 
-Author each Transform output in a separate `.dwl` file and reference it by its resource path. Use `{ resource: ... }` for a file without a `.dwl` extension. Mewl preserves inline forms when importing existing Mule XML.
+Group adjacent variable-only transforms in one Transform Message when the outputs are independent and read the same Mule event. Keep separate steps when a later script reads a variable written by the earlier step. Use meaningful camelCase variable names, action-oriented flow names, and short `documentation.name` labels.
+
+Keep literals and expressions with up to three lines of logic inline. Use a `#[...]` expression or `{ text: ... }` for a complete inline script. Put longer or reused scripts in a `.dwl` resource and reference their paths.
 
 ```yaml
 - transform:
-    payload: dw/response.dwl
     variables:
-      httpStatus: dw/http-status.dwl
-      customerId: dw/customer-id.dwl
+      pageMetadata: dw/account-page-metadata.dwl
+      soqlQuery: dw/account-query.dwl
+  documentation: { name: Prepare account query and page metadata }
+- flow-ref: { name: query-salesforce-records }
+  documentation: { name: Query Salesforce records }
+- transform:
+    payload: dw/account-response.dwl
+    variables:
+      httpStatus: 200
+      recordCount: '#[sizeOf(payload)]'
+  documentation: { name: Build account response }
 ```
 
 
 ## environment_config
 
-Use `mewl . --with-config` to add configuration for dev, QA, and prod. Add `--with-deps secure-properties:1.3.1` when the project needs environment-specific encrypted values.
+Use `mewl . --with-config` to add configuration for the environments in `mewl.defaults.yaml`. With no file, the built-in environments are dev, QA, and prod. Run `mewl defaults` to inspect the effective settings. Add `--with-deps secure-properties:1.3.1` when the project needs environment-specific encrypted values.
 
 ```yaml
 configs:

@@ -91,7 +91,7 @@ fn api_starters_keep_health_path_logs_and_contract_in_sync() {
         for config in [false, true] {
             let (mut app, mut files) = starter("orders").unwrap();
             if config {
-                add_starter_config(&mut app, &mut files).unwrap();
+                add_starter_config(&mut app, &mut files, &InitDefaults::default()).unwrap();
             }
             add_starter_api(&mut app, &mut files, kind, None).unwrap();
             let main = &app.files[0].flows[0];
@@ -208,8 +208,7 @@ fn multi_probe_sample_uses_bounded_read_only_routes_with_fallback() {
         .find(|child| child.component == "ee:variables")
         .unwrap()
         .children[0];
-    assert_eq!(status.attrs["resource"], "dw/health-down-status.dwl");
-    assert!(include_str!("../../sample/multi-probe/resources/dw/health-down-status.dwl").trim_end().ends_with("503"));
+    assert!(status.text.as_deref().unwrap().trim_end().ends_with("503"));
     for script in [
         include_str!("../../sample/resources/dw/health-check.dwl"),
         include_str!("../../sample/apikit/resources/dw/health-check.dwl"),

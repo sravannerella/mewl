@@ -122,6 +122,8 @@ pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common:
         dependencies,
     } in parse_projects(arguments, root, true)?
     {
+        let defaults = super::defaults::InitDefaults::load(&directory)?;
+        let api = api.or(defaults.api_format);
         let (mut app, mut files) = if api.is_some() {
             project::starter(&name)?
         } else {
@@ -133,7 +135,7 @@ pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common:
         project::merge_dependencies(&mut app, common)?;
         project::merge_dependencies(&mut app, &dependencies)?;
         if with_config {
-            project::add_starter_config(&mut app, &mut files)?;
+            project::add_starter_config(&mut app, &mut files, &defaults)?;
         }
         if let Some(api) = api {
             project::add_starter_api(&mut app, &mut files, api, None)?;

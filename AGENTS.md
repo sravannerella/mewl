@@ -9,8 +9,8 @@ Use the [Mewl skill](skills/mewl/SKILL.md) for the portable authoring workflow. 
 - Declare connectors with a pinned `group:artifact:version` or a saved nickname. Use `nickname:version` to choose an exact version. Reuse the versions from an existing project's POM.
 - Use the component name as the first key and place its attributes in that key's mapping. Use `{}` for an empty mapping. Core names such as `logger` can be bare. Qualify connector names such as `http:listener`. Use the `transform` shorthand for Enterprise Edition DataWeave transforms.
 - Put `children`, `description`, `documentation`, and `text` beside the component key. Use `files` to select the XML paths under `src/main/mule`.
-- Put every DataWeave Transform output in a separate `.dwl` file under `resources/dw/` or `src/main/resources/dw/`. Reference it from `transform.payload`, `transform.attributes`, or `transform.variables`. Preserve inline scripts when importing existing XML that already uses them.
-- Reuse a single Salesforce query flow when only the SOQL changes. Set a trusted `vars.salesforceQuery` in the caller and reference it from the shared `salesforce:salesforce-query` child. Generate health timestamps with Mule's `now()`.
+- Group independent variable assignments in one Transform Message. Preserve the order of dependent assignments. Keep literals and up to three lines of DataWeave logic inline. Use `.dwl` resources for longer or reused scripts.
+- Use clear variable names and action-oriented flow names. Reuse a flow such as `query-salesforce-records` when only the SOQL changes. Set a trusted `vars.soqlQuery` in the caller and reference it from the shared `salesforce:salesforce-query` child. Generate health timestamps with Mule's `now()`.
 
 ```yaml
 steps:

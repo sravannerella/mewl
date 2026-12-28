@@ -1,5 +1,5 @@
-use super::{input_base, project, App};
-use anyhow::{ensure, Context, Result};
+use super::{defaults::InitDefaults, input_base, project, App};
+use anyhow::{Context, Result};
 use serde_yaml::{Mapping, Value};
 use std::{collections::BTreeSet, fs, path::{Path, PathBuf}};
 
@@ -10,8 +10,8 @@ pub(super) const SECURE_ENV_FILE: &str = "config/secure-${mule.env}.yaml";
 pub(super) const SECURE_GROUP: &str = "com.mulesoft.modules";
 pub(super) const SECURE_ARTIFACT: &str = "mule-secure-configuration-property-module";
 
-fn environment_paths(pattern: &str) -> impl Iterator<Item = String> + '_ {
-    ENVIRONMENTS.into_iter().map(move |environment| pattern.replace(ENV_SELECTOR, environment))
+fn environment_paths<'a>(pattern: &'a str, defaults: &'a InitDefaults) -> impl Iterator<Item = String> + 'a {
+    defaults.environments.iter().map(move |environment| pattern.replace(ENV_SELECTOR, environment))
 }
 
 fn is_environment_file(path: &str) -> bool {
@@ -21,9 +21,10 @@ fn is_environment_file(path: &str) -> bool {
 pub(super) fn copy_environment_files(
     app: &App, base: &Path, project_root: Option<&Path>, files: &mut super::Map<Vec<u8>>,
 ) -> Result<()> {
+    let defaults = InitDefaults::load(base)?;
     for pattern in app.configuration_nodes().filter_map(|node| node.property_file()).filter(|path| is_environment_file(path)) {
         let mut found = false;
-        for resource in environment_paths(pattern) {
+        for resource in environment_paths(pattern, &defaults) {
             super::safe_resource_name(&resource)?;
             let output = format!("src/main/resources/{resource}");
             if files.contains_key(&output) || project_root.is_some_and(|root| root.join(&output).is_file()) {
@@ -33,7 +34,14 @@ pub(super) fn copy_environment_files(
                 found = true;
             }
         }
-        ensure!(found, "No dev, qa, or prod resource matches property file `{pattern}`.");
+        if !found {
+            let names = if defaults.environments == ENVIRONMENTS {
+                "dev, qa, or prod".into()
+            } else {
+                defaults.environments.join(", ")
+            };
+            anyhow::bail!("No {names} resource matches property file `{pattern}`.");
+        }
     }
     Ok(())
 }
@@ -128,10 +136,11 @@ fn contains_property(mapping: &Mapping, key: &str) -> bool {
 }
 
 fn keep_environment_properties(app: &App, base: &Path, keys: &mut BTreeSet<String>) -> Result<()> {
+    let defaults = InitDefaults::load(base)?;
     for pattern in app.configuration_nodes().filter(|node| node.is_regular_properties())
         .filter_map(|node| node.property_file()).filter(|path| is_environment_file(path))
     {
-        for file in environment_paths(pattern).filter(|file| file.ends_with(".yaml") || file.ends_with(".yml")) {
+        for file in environment_paths(pattern, &defaults).filter(|file| file.ends_with(".yaml") || file.ends_with(".yml")) {
             if let Some(bytes) = super::find_local_resource(base, &file)? {
                 let value: Value = serde_yaml::from_slice(&bytes).with_context(|| format!("Read environment properties from {file}"))?;
                 if let Some(mapping) = value.as_mapping() {

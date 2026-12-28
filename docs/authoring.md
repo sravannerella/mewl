@@ -31,7 +31,7 @@ Mule Core components support short names such as `logger` and `flow-ref`. Use qu
 
 Use the component name as the key and its parameters as the value. Write `logger: {}` for a component without parameters. Optional metadata such as `description` sits beside the component key.
 
-Put each Transform output in a separate `.dwl` resource. Reference paths relative to `resources/` or `src/main/resources/`. Use `{ resource: ... }` when a file path does not end in `.dwl`.
+Group independent variable assignments in one Transform Message. Keep literals and up to three lines of DataWeave logic inline. Keep longer or shared scripts in `.dwl` resources relative to `resources/` or `src/main/resources/`. Use `{ resource: ... }` for files with another extension.
 
 ```yaml
 - transform:
@@ -39,7 +39,7 @@ Put each Transform output in a separate `.dwl` resource. Reference paths relativ
     attributes: dw/attributes.dwl
     variables:
       orderId: dw/order-id.dwl
-      httpStatus: dw/http-status.dwl
+      httpStatus: 200
 - choice:
     when:
       - expression: "#[payload != null]"

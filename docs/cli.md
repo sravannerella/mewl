@@ -6,6 +6,21 @@ Maven and JDK 17 or newer are needed to resolve connector dependencies and load 
 
 Use `mewl check --file api-checks.yaml` to check RAML or OpenAPI against pinned Exchange rules. Add `--json` for machine-readable results. See the [API checks catalog](check-practices.md) for rule IDs and setup requirements.
 
+## Project defaults
+
+Place `mewl.defaults.yaml` beside the application's `.mewl` source. For a new application, create it in the destination folder before running `mewl .`.
+
+```yaml
+environments: [dev, staging, prod]
+default_environment: staging
+api_format: oas
+response_structure: envelope
+```
+
+Run `mewl defaults` to see the effective values, or use `--project <dir>` to read another folder. With no file, Mewl uses dev, QA, and prod, selects dev, and adds an API contract only when asked. Set `api_format` to `raml` or `oas` to scaffold APIKit by default for new applications. An explicit `--with-api` takes precedence. Use `-c` to create the selected environment files. Existing property values and environment selectors are preserved.
+
+Use `response_structure` to guide authoring for new business endpoints. `envelope` uses Mewl's standard response, `payload` returns the API payload directly, and `custom` uses the shape defined by the project contract. Apply the chosen shape in both the contract and DataWeave. This setting leaves existing responses and the dedicated health response intact.
+
 ## Generate or update a project
 
 1. For a new application, pass the requested name explicitly. For example, `mewl . --name "Salesforce System API" --with-api OAS` uses the `salesforce-system-api` slug for the source file, Maven artifact ID, main XML, and specification filename, regardless of the folder name. The contract title keeps the supplied name. Run `mewl .` beside an existing project's `pom.xml` and `src/main/mule` to import its flows under its current identity.

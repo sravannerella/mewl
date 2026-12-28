@@ -12,6 +12,7 @@ use std::{
 mod api_check;
 mod authoring;
 mod batch;
+mod defaults;
 mod exchange;
 mod import;
 mod lint;
@@ -97,7 +98,7 @@ enum Command {
         /// Repeat for each project. Format: "NAME[=PATH] with CONNECTOR[,CONNECTOR...]"
         #[arg(short = 'p', long = "project", value_name = "PROJECT")]
         projects: Vec<String>,
-        /// Add configuration files for dev, qa, and prod to a starter or existing project.
+        /// Add configuration files for the project's environments.
         #[arg(short = 'c', long)]
         with_config: bool,
         /// Append connector nicknames or pinned coordinates.
@@ -113,6 +114,12 @@ enum Command {
         install_dependencies: bool,
         #[arg(short = 'o', long, default_value = ".")]
         output: PathBuf,
+    },
+    /// Show effective project authoring and initialization defaults.
+    #[command(after_help = "Example: mewl defaults --project .")]
+    Defaults {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
     },
     /// Remove this binary or an explicitly selected older prebuilt binary.
     #[command(after_help = "Example: mewl uninstall /path/to/old/mewl")]
@@ -1325,7 +1332,8 @@ fn first_document(directory: &Path) -> Result<Option<PathBuf>> {
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let name = PathBuf::from(entry.file_name());
-        if name.to_string_lossy().to_ascii_lowercase().ends_with(".tests.mewl") {
+        let lower_name = name.to_string_lossy().to_ascii_lowercase();
+        if lower_name == defaults::FILE || lower_name.ends_with(".tests.mewl") {
             continue;
         }
         let Some(extension) = name.extension().and_then(|ext| ext.to_str()) else {
@@ -1517,6 +1525,7 @@ fn install(input: &Path, stdin: bool) -> Result<()> {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::Defaults { project } => defaults::show(&project),
         Command::Connectors { query, json } => models::list_connectors(query.as_deref(), json),
         Command::Search { query, limit, offset, json } => exchange::search(&query.join(" "), limit, offset, json),
         Command::Resolve { reference } => {
