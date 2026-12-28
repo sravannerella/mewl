@@ -526,6 +526,50 @@ pub(super) fn nicknames(json: bool) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn list_connectors(query: Option<&str>, json: bool) -> Result<()> {
+    #[derive(Serialize)]
+    struct Entry {
+        prefix: String,
+        coordinate: String,
+        selected: bool,
+    }
+
+    let db = database(&home()?)?;
+    let term = query.unwrap_or_default().trim().to_ascii_lowercase();
+    let mut statement = db.prepare(
+        "SELECT m.prefix, m.group_id || ':' || m.artifact || ':' || m.version,
+                max(s.sha IS NOT NULL)
+         FROM models m
+         LEFT JOIN selected_models s ON s.format = m.format AND s.prefix = m.prefix
+             AND s.group_id = m.group_id AND s.artifact = m.artifact
+             AND s.version = m.version AND s.sha = m.sha
+         WHERE m.format = ?1 AND (instr(lower(m.prefix), ?2) > 0
+             OR instr(lower(m.group_id || ':' || m.artifact || ':' || m.version), ?2) > 0)
+         GROUP BY m.prefix, m.group_id, m.artifact, m.version
+         ORDER BY m.prefix, m.group_id, m.artifact, m.version",
+    )?;
+    let entries = statement
+        .query_map(params![MODEL_FORMAT, term], |row| {
+            Ok(Entry {
+                prefix: row.get(0)?,
+                coordinate: row.get(1)?,
+                selected: row.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if json {
+        println!("{}", serde_json::to_string(&entries)?);
+    } else if entries.is_empty() {
+        println!("No matching connector models in the local cache.");
+    } else {
+        for entry in entries {
+            let status = if entry.selected { "selected" } else { "cached" };
+            println!("{}\t{}\t{status}", entry.prefix, entry.coordinate);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn forget(nickname: &str) -> Result<()> {
     let slug = nickname_slug(nickname);
     ensure!(!slug.is_empty() && !nickname.contains(':'), "Provide a connector nickname");

@@ -1,6 +1,6 @@
 # Mewl application checks
 
-This policy applies to every Mule application authored in `.mewl`, including scheduler, batch, and FTP projects. It defines candidate rules for the planned application mode of `mewl check`. Agents should follow these rules when authoring code. The Exchange rulesets cover the API contract separately. [API contract checks](https://github.com/sravannerella/mule-rusty/blob/docs/mewl-check-practices/docs/check-practices.md)
+This policy applies to every Mule application authored in `.mewl`, including scheduler, batch, and FTP projects. It defines candidate rules for the planned application mode of `mewl check`. Agents should follow these rules when authoring code. The Exchange rulesets cover the API contract separately. See `mewl help check` for the contract checks.
 
 For deterministic checks, read the `.mewl` source and the referenced DataWeave, API specifications, and Maven dependency metadata. Attach findings to the source file and node. For runtime behavior, use repeatable test evidence such as MUnit. Report **Skip** with the missing evidence when static analysis cannot establish the outcome. Missing expected source declarations are **Fail** when the relevant inputs are available.
 
@@ -24,6 +24,10 @@ Use existing test evidence where available. Create unit tests only when the user
 | APP-14 | Read-only parallel health probes | When readiness depends on multiple connectors, use Scatter-Gather with one bounded, read-only probe per required dependency. Use safe operations such as a read-only GET, Salesforce server timestamp, or a database `SELECT 1`. Catch each route’s errors and return a small up/down result without exposing upstream payloads. Report overall `down` and HTTP 503 when any required probe fails. Validate route structure locally and use MUnit to exercise success, failure, and timeout. |
 
 Component labels remain optional. The response and logging rules use the Mule event correlation ID as their value source.
+
+## Contract reuse
+
+Use RAML traits for shared pagination, sorting, and error response behavior, and shared RAML types for response bodies. In OpenAPI, reuse `components.parameters`, `components.responses`, and `components.schemas` with `$ref`. When extracting shared definitions, preserve each operation's status codes, media types, response shapes, and parameter constraints. Validate the resolved contract and verify APIKit still dispatches every method and path.
 
 ## Choose the error handler scope
 

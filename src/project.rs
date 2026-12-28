@@ -925,7 +925,7 @@ pub(super) fn add_agent_guides(
         Err(error) => return Err(error.into()),
     }
     let skill = if skill_links.is_empty() {
-        "Use the [Mewl skill](https://github.com/sravannerella/mule-rusty/tree/main/skills/mewl) for connector lookups and authoring.".into()
+        "Use the installed Mewl skill when available. The CLI also provides authoring guidance with mewl syntax.".into()
     } else {
         format!("Use the project-local Mewl skill for connector lookups and authoring. {}", skill_links.join(" · "))
     };
@@ -934,7 +934,7 @@ pub(super) fn add_agent_guides(
          Edit `{filename}` for changes to the Mule XML files it manages. Keep external DataWeave in resource files.\n\n\
          Run `mewl validate --json` and `mewl generate --dry-run --json` from the project root before applying changes with `mewl generate`. \
          Review the generated diff and run existing Maven and MUnit checks for runtime behavior where available. Create unit tests only when requested.\n\n\
-         Follow the [Mule application practices](https://github.com/sravannerella/mule-rusty/blob/main/docs/application-checks.md).\n"
+         Run mewl syntax application-checks for the bundled Mule application practices.\n"
     );
     if agents.codex {
         guide.push_str("\nSee the [agent setup guide](Agent.md).\n");

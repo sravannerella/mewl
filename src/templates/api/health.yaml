@@ -11,18 +11,23 @@ paths:
       description: Report whether the application and its required dependencies are ready.
       responses:
         '200':
-          description: Application is ready.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Health'
+          $ref: '#/components/responses/HealthReady'
         '503':
-          description: A required dependency is unavailable.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Health'
+          $ref: '#/components/responses/HealthUnavailable'
 components:
+  responses:
+    HealthReady:
+      description: Application is ready.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Health'
+    HealthUnavailable:
+      description: A required dependency is unavailable.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Health'
   schemas:
     Health:
       type: object

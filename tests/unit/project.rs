@@ -120,9 +120,10 @@ fn api_starters_keep_health_path_logs_and_contract_in_sync() {
                 serde_yaml::from_slice(&files[&format!("resources/api/orders.{extension}")])
                     .unwrap();
             let (base, responses, health) = if extension == "raml" {
+                let trait_name = spec["/health"]["get"]["is"][0].as_str().unwrap();
                 (
                     &spec["baseUri"],
-                    &spec["/health"]["get"]["responses"],
+                    &spec["traits"][trait_name]["responses"],
                     &spec["types"]["Health"],
                 )
             } else {
@@ -140,6 +141,14 @@ fn api_starters_keep_health_path_logs_and_contract_in_sync() {
                     code.to_string().into()
                 };
                 assert!(responses.as_mapping().unwrap().contains_key(key));
+                if extension != "raml" {
+                    let reference = responses[code.to_string()]["$ref"].as_str().unwrap();
+                    let name = reference.strip_prefix("#/components/responses/").unwrap();
+                    assert_eq!(
+                        spec["components"]["responses"][name]["content"]["application/json"]["schema"]["$ref"],
+                        "#/components/schemas/Health"
+                    );
+                }
             }
             for key in ["status", "message", "correlationId", "timestamp"] {
                 assert!(

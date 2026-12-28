@@ -19,6 +19,14 @@ Add this component under `configs.components`, adapting the name and resource pa
     httpStatusVarName: httpStatus
 ```
 
+### Reuse contract definitions
+
+- **RAML 1.0.** Declare reusable traits for pagination, sorting, and common error responses. Apply the relevant traits with `is` at the method level. Keep the shared error body in `types`. Keep operation-specific parameter constraints, success schemas, and additional statuses with the owning operation.
+- **OpenAPI 3.** Define the shared query parameters under `components.parameters`, error responses under `components.responses`, and the error body under `components.schemas`. Reference them from the appropriate operations using `$ref`. Use named examples where a shared example is appropriate.
+- Preserve existing method and path names, parameter names and constraints, HTTP statuses, media types, response bodies, and examples when extracting common definitions. Keep `_meta` on paginated or sorted responses and keep the dedicated health envelope separate from business errors. Check every reference and run the same contract and APIKit checks after the refactor.
+
+For example, a RAML collection method can use `is: [paginated, sortable, clientErrors]`. In OpenAPI, reference `#/components/parameters/Page`, `#/components/parameters/SortBy`, and `#/components/responses/BadRequest` where those definitions apply. Keep resource-specific sort allowlists in the API definition and enforce them in the implementation.
+
 ### Salesforce System API example
 
 For a request to retrieve opportunities, accounts, and leads, declare `GET /opportunities`, `GET /accounts`, and `GET /leads` along with `GET /health` under the API base path. If the user leaves the five fields up to you, state your choices and define them in both the projection and the response schema.
@@ -73,4 +81,4 @@ mewl generate --output apps --project orders-exp-api --project orders-prc-api --
 mewl generate --output apps --project orders-exp-api --project orders-prc-api --project orders-sys-api
 ```
 
-Each application follows the [Mewl application practices](https://github.com/sravannerella/mule-rusty/blob/main/docs/application-checks.md), including its own documented health endpoint. If the user asks for MUnit tests, use a separate test definition in each application that needs them.
+Each application follows the bundled practices from `mewl syntax application-checks`, including its own documented health endpoint. If the user asks for MUnit tests, use a separate test definition in each application that needs them.

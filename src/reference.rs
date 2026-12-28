@@ -9,6 +9,10 @@ const GUIDE: &str = include_str!("../docs/syntax.md");
 pub(super) fn syntax(topic: Option<&str>) -> Result<()> {
     if let Some(topic) = topic {
         let topic = topic.replace('-', "_");
+        if topic == "application_checks" {
+            print!("{}", include_str!("../docs/application-checks.md"));
+            return Ok(());
+        }
         let key = if topic == "try" { "on_error" } else { &topic };
         let section = GUIDE.split("\n## ").skip(1)
             .find(|section| section.lines().next() == Some(key))

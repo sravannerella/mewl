@@ -65,6 +65,15 @@ enum Command {
         /// Nickname, artifact name, nickname:version, or group:artifact:version.
         reference: String,
     },
+    /// List connector versions with cached models in the local Mewl database.
+    #[command(after_help = "Examples:\n  mewl connectors\n  mewl connectors salesforce --json")]
+    Connectors {
+        /// Filter by name, namespace prefix, or Maven coordinate.
+        query: Option<String>,
+        /// Print the inventory as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Check an API contract against pinned Exchange governance rules.
     #[command(after_help = "Example: mewl check --file api-checks.yaml --json")]
     Check {
@@ -1507,6 +1516,7 @@ fn install(input: &Path, stdin: bool) -> Result<()> {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::Connectors { query, json } => models::list_connectors(query.as_deref(), json),
         Command::Search { query, limit, offset, json } => exchange::search(&query.join(" "), limit, offset, json),
         Command::Resolve { reference } => {
             let input = DependencyReference::try_from(DependencyInput::Coordinate(reference.trim().into()))

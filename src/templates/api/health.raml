@@ -12,9 +12,8 @@ types:
       message: string
       correlationId: string
       timestamp: datetime
-/health:
-  get:
-    description: Report whether the application and its required dependencies are ready.
+traits:
+  healthResponses:
     responses:
       200:
         description: Application is ready.
@@ -24,3 +23,7 @@ types:
         description: A required dependency is unavailable.
         body:
           application/json: Health
+/health:
+  get:
+    description: Report whether the application and its required dependencies are ready.
+    is: [healthResponses]

@@ -4,11 +4,11 @@ These examples use `order-api.mewl`. Substitute the real project file and connec
 
 ## Choose a connector version
 
-1. **An exact version was requested.** Use that version. `mewl resolve <nickname>:<version>` reuses the connector identity with the requested version. An exact `group:artifact:version` can go directly into `dependencies`. Check its runtime and Java requirements if they matter to the change.
-2. **The request says “latest.”** Look up the newest stable release for the exact Mule 4 connector in its official release notes. Confirm the full published patch version and compatibility with the project. If the newest release requires a runtime or Java upgrade, report that dependency before changing the pin. Update the project declaration to the verified literal coordinate and check the generated POM. Preserve a saved global nickname unless the user also asks to change it.
-3. **No version was requested.** Reuse the project’s pinned version from `.mewl` or the POM. For a new dependency, run `mewl resolve <connector>` to look up its saved nickname or cached model offline. A saved nickname takes precedence over the cache. If the local match is missing or ambiguous, look up the connector in the catalog or docs.
+1. Inspect the existing `.mewl` file or POM. Keep compatible project pins unless the user asks for a different version. Run `mewl connectors <name> --json` to see exact cached coordinates before adding or changing a dependency. A saved nickname can be resolved with `mewl resolve <nickname>`. The connector inventory confirms whether its model is cached.
+2. For a new dependency without a requested version, use a saved compatible pin with a cached model or select the newest compatible stable version already cached for that artifact. Use the exact coordinate the user requests when specified. The inventory covers the local cache. Its selected marker identifies the active model, which may be older than another cached version.
+3. When the user explicitly asks for the latest published release and the cache cannot establish that version, verify the full stable release and runtime compatibility using `mewl search` and the vendor's release notes as needed. If that exact version is already cached, reuse it. Install only missing models and leave unrelated pins and global nicknames as they are.
 
-When Anypoint credentials are unavailable, use the [MuleSoft GitHub connector docs](https://github.com/mulesoft/docs-connectors). Open the connector’s version directory and read `antora.yml` for its Exchange group ID, asset ID, minimum runtime, and link to its release notes. A directory such as `12.1/` identifies a minor series. Follow the release-notes link or find the connector’s Maven installation page to confirm the exact patch release. If the docs give only a minor series, report the gap and retain any existing pin until the full version is confirmed. For public Exchange metadata, `mewl search amazon s3 --json` also works anonymously.
+Use the local skill, model queries, and `mewl syntax` for authoring guidance. Look up vendor documentation only for metadata that is missing locally or for release verification. If a version cannot be confirmed, report the gap and retain any existing pin.
 
 ## Inspect a connector before authoring
 
@@ -53,7 +53,7 @@ For an HTTP API, follow the [APIKit contract-first workflow](api-led-architectur
 | API contract | If the project has an API rules policy, run `mewl check --file api-checks.yaml --json` for per-rule Pass, Fail, and Skip results. |
 | Mule execution | Run existing Maven and MUnit checks where available and safe for the target environment. Review route dispatch, response mapping, property resolution, logs, and retries using available evidence. Create new unit tests only when requested. |
 
-Follow the project’s `AGENTS.md`, any existing project policy, and the [Mewl application practices](https://github.com/sravannerella/mule-rusty/blob/main/docs/application-checks.md). In particular:
+Follow the project’s `AGENTS.md`, any existing project policy, and the bundled practices from `mewl syntax application-checks`. In particular:
 
 - Every application, including scheduler and batch apps, needs the documented health endpoint. Use bounded read-only Scatter-Gather probes when health depends on multiple upstream connectors. Return safe summaries with status, message, correlation ID, and the Mule timestamp.
 - Add START and END logging to source flows, including failure coverage. Redact secrets and sensitive payload fields. Use the documented success and error envelopes for business endpoints.

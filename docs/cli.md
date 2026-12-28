@@ -31,6 +31,8 @@ Use `mewl check --file api-checks.yaml` to check RAML or OpenAPI against pinned 
 
 ## Manage dependencies and models
 
+Run `mewl connectors [name]` to see the connector versions already cached under `MEWL_HOME`. Add `--json` for automation. A selected entry is the active model for its namespace prefix. Check exact coordinates before adding or upgrading a dependency.
+
 | Command | When to use it |
 | --- | --- |
 | `mewl search amazon s3` | Find Mule 4 connectors and modules in public Anypoint Exchange. Copy a pinned coordinate into `dependencies` or save it with `mewl remember`. |
