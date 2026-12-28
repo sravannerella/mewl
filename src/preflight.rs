@@ -121,14 +121,17 @@ pub(super) fn compile(
             .and_then(|file| file.updated.as_ref())
         {
             files.insert(name, bytes.clone());
+        } else if let Some(bytes) = super::read_resource(&base.join(super::portable::DEFAULT_DIRECTORY), Path::new(resource))? {
+            files.insert(name, bytes);
         } else if !files.contains_key(&name)
             && !existing.is_some_and(|root| root.join(&name).is_file())
         {
             files.insert(name, super::local_resource(base, resource)?);
         }
     }
+    project::add_authored_api_files(base, app, &mut files)?;
     properties::copy_environment_files(app, base, existing, &mut files)?;
-    super::render_application(app, registry, files)
+    super::render_application(app, registry, files, true)
 }
 
 pub(super) fn check(
@@ -185,6 +188,7 @@ fn add_xml_receipt(
 }
 
 pub(super) fn application_changes(
+    source: &Path,
     output: &Path,
     files: Map<Vec<u8>>,
     property: Option<properties::PropertyFile>,
@@ -203,7 +207,10 @@ pub(super) fn application_changes(
         .filter(|file| file.updated.is_some())
         .map(|file| output.join("src/main/resources").join(&file.resource));
     for (name, bytes) in files {
-        let replace = (existing && (project::mule_xml(&name) || name == "pom.xml"))
+        let authored = name.strip_prefix("src/main/resources/").is_some_and(|resource| {
+            source.join(super::portable::DEFAULT_DIRECTORY).join(resource).is_file()
+        });
+        let replace = authored || (existing && (project::mule_xml(&name) || name == "pom.xml"))
             || property_path
                 .as_ref()
                 .is_some_and(|path| path == &output.join(&name));

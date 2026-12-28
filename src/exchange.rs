@@ -148,7 +148,7 @@ fn response_assets(response: Response, status: u16) -> Result<Vec<Asset>> {
         .assets)
 }
 
-pub(super) fn search(query: &str, limit: u32, offset: i32, json: bool) -> Result<()> {
+fn lookup(query: &str, limit: u32, offset: i32) -> Result<(Vec<Connector>, bool)> {
     let query = query.trim();
     let term = (!query.is_empty()).then_some(query);
     let agent = Agent::config_builder()
@@ -186,6 +186,11 @@ pub(super) fn search(query: &str, limit: u32, offset: i32, json: bool) -> Result
         .filter(|connector| seen.insert(connector.coordinate.clone()))
         .collect::<Vec<_>>();
 
+    Ok((connectors, full_page))
+}
+
+pub(super) fn search(query: &str, limit: u32, offset: i32, json: bool) -> Result<()> {
+    let (connectors, full_page) = lookup(query, limit, offset)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&connectors)?);
     } else {
@@ -214,6 +219,51 @@ pub(super) fn search(query: &str, limit: u32, offset: i32, json: bool) -> Result
         }
     }
     Ok(())
+}
+
+pub(super) fn release_number(version: &str) -> Option<Vec<u64>> {
+    let mut parts = version.split('.').map(str::parse::<u64>)
+        .collect::<Result<Vec<_>, _>>().ok()?;
+    while parts.len() > 1 && parts.last() == Some(&0) {
+        parts.pop();
+    }
+    Some(parts)
+}
+
+pub(super) fn latest_connector(group: &str, artifact: &str) -> Result<String> {
+    let repositories = [
+        "https://repository.mulesoft.org/nexus/content/repositories/releases",
+        "https://repository.mulesoft.org/nexus/content/repositories/public",
+        "https://maven.anypoint.mulesoft.com/api/v3/maven",
+    ];
+    let agent = Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(8)))
+        .tls_config(TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build())
+        .build()
+        .new_agent();
+    let group_path = group.replace('.', "/");
+    let mut versions = Vec::new();
+    // Read the release list instead of relying on optional Maven latest/release fields.
+    for repository in repositories {
+        let url = format!("{repository}/{group_path}/{artifact}/maven-metadata.xml");
+        if let Ok(mut response) = agent.get(&url).call() {
+            let xml = response.body_mut().with_config().limit(1024 * 1024).read_to_string()?;
+            if let Ok(document) = roxmltree::Document::parse(&xml) {
+                versions.extend(document.descendants().filter(|node| node.has_tag_name("version"))
+                    .filter_map(|node| node.text().map(str::trim))
+                    .map(str::to_owned));
+            }
+        }
+    }
+    if versions.is_empty() {
+        let (connectors, _) = lookup(artifact, 30, 0)?;
+        versions.extend(connectors.into_iter()
+            .filter(|connector| connector.group_id == group && connector.asset_id == artifact)
+            .map(|connector| connector.version));
+    }
+    versions.into_iter().filter_map(|version| Some((release_number(&version)?, version)))
+        .max().map(|(_, version)| version)
+        .with_context(|| format!("No stable published release found for {group}:{artifact}"))
 }
 
 #[cfg(test)]

@@ -121,7 +121,7 @@ pub(super) fn application(
     let api = app.configuration_nodes().any(|node| node.component == "apikit:config");
     app.api = api;
     lint::check(&mut app, registry, None)?;
-    let generated = super::render_application(&app, registry, Map::new())?;
+    let generated = super::render_application(&app, registry, Map::new(), false)?;
     for (name, original) in files
         .iter()
         .filter(|(name, _)| name.starts_with("src/main/mule/"))
@@ -218,7 +218,8 @@ fn flow(xml: Xml<'_, '_>, registry: &Registry) -> Result<Flow> {
                 on_error.push(Handler {
                     strategy,
                     description: description(handler),
-                    documentation: documentation(handler),
+                    documentation: Documentation { name: None, ..documentation(handler) },
+                    display: handler.attribute((DOC, "name")).map(str::to_owned),
                     error_type: handler
                         .attribute("type")
                         .context("Error handler type missing")?
@@ -243,7 +244,8 @@ fn flow(xml: Xml<'_, '_>, registry: &Registry) -> Result<Flow> {
     Ok(Flow {
         name,
         description: description(xml),
-        documentation: documentation(xml),
+        documentation: Documentation { name: None, ..documentation(xml) },
+        display: xml.attribute((DOC, "name")).map(str::to_owned),
         kind,
         source,
         steps,

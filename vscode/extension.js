@@ -183,7 +183,8 @@ async function activate(context) {
     const active = vscode.window.activeTextEditor?.document;
     const folder = await workspaceProject(active);
     if (!folder) { return; }
-    const defaultPolicy = path.join(folder, "api-checks.yaml");
+    const authoredPolicy = path.join(folder, ".mewl", "api-checks.yaml");
+    const defaultPolicy = existsSync(authoredPolicy) ? authoredPolicy : path.join(folder, "api-checks.yaml");
     const policy = existsSync(defaultPolicy) ? vscode.Uri.file(defaultPolicy)
       : (await vscode.window.showOpenDialog({
         defaultUri: vscode.Uri.file(folder),
@@ -302,11 +303,14 @@ async function activate(context) {
     if (!document || !isApplication(document)) {
       return appCommand("Installing dependencies", "install");
     }
+    if (document.isDirty && !await document.save()) {
+      return;
+    }
     const succeeded = await vscode.window.withProgress({
       location: vscode.ProgressLocation.Notification,
       title: "Mewl: Installing dependencies",
     }, () => new Promise(resolve => {
-      cli(document, ["install", document.fileName, "--stdin"], document.getText(), (error, stdout, stderr) => {
+      cli(document, ["install", document.fileName], undefined, (error, stdout, stderr) => {
         if (stdout.trim()) { output.appendLine(stdout.trim()); }
         if (stderr.trim()) { output.appendLine(stderr.trim()); }
         if (error) { output.appendLine(error.message); }
@@ -657,7 +661,7 @@ function fileLinks(document) {
       }
       const roots = field === "fileName"
         ? [path.join(project, "src/main/mule")]
-        : [path.join(directory, "resources"), path.join(project, "src/main/resources"), directory];
+        : [path.join(directory, ".mewl"), path.join(project, "src/main/resources"), path.join(directory, "resources"), directory];
       const candidates = path.isAbsolute(value) ? [value] : roots.map(root => path.resolve(root, value));
       const file = candidates.find(candidate => {
         try {
@@ -714,7 +718,7 @@ function componentShape(map) {
   const first = map.items[0];
   const key = first?.key?.value;
   return typeof key === "string" && !["component", "parameters", "attrs", "children", "text",
-    "description", "documentation", "fileName"].includes(key)
+    "description", "display", "documentation", "fileName"].includes(key)
     ? { component: first.key, parameters: first.value }
     : {};
 }
@@ -1084,7 +1088,7 @@ function configReferences(yaml, model, type, rule, position, prefix) {
 function dataWeaveFiles(document, yaml) {
   const base = path.dirname(document.fileName);
   const project = projectFor(document.fileName);
-  const roots = [path.join(base, "resources"), path.join(base, "src/main/resources")];
+  const roots = [path.join(base, ".mewl"), path.join(base, "resources"), path.join(base, "src/main/resources")];
   if (project) {
     roots.push(path.join(project, "src/main/resources"));
   }
@@ -1393,7 +1397,7 @@ function completions(document, position, model) {
   }
   if (metadataContext) {
     const { rule, map, qualified } = metadataContext;
-    const fields = [["description", "description: "], ["documentation", "documentation:\n  name: "]];
+    const fields = [["description", "description: "], ["display", "display: "]];
     if ((rule.children?.length || rule.processorScope) && !authoring.components[qualified]?.properties) {
       fields.unshift(["children", "children:\n  "]);
     }
@@ -1401,7 +1405,7 @@ function completions(document, position, model) {
       fields.unshift(["text", "text: |\n  "]);
     }
     return fields.filter(([key]) => !map.has(key)).map(([key, insertText]) => {
-      const item = completionItem(key, vscode.CompletionItemKind.Property, position, fragment);
+      const item = completionItem(key, vscode.CompletionItemKind.Property, position, fragment, authoring.metadata?.[key]?.type, authoring.metadata?.[key]?.description);
       item.insertText = insertText;
       if (key === "children") {
         item.command = { command: "editor.action.triggerSuggest", title: "Show child components" };

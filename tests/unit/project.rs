@@ -78,7 +78,7 @@ fn init_adds_dependencies_and_environment_files_to_an_existing_project() {
     assert!(app.configs.is_empty());
     assert_eq!(app.files[0].configs.len(), 5);
     for name in ["common.yaml", "dev.yaml", "qa.yaml", "prod.yaml", "secure-dev.yaml", "secure-qa.yaml", "secure-prod.yaml"] {
-        assert!(config.join(name).is_file(), "{name}");
+        assert!(root.join(".mewl/config").join(name).is_file(), "{name}");
     }
     assert_eq!(fs::read_to_string(config.join("qa.yaml")).unwrap(), "http:\n  host: qa.example.com\n");
     assert_eq!(fs::read_to_string(root.join("pom.xml")).unwrap(), "<project/>");
@@ -100,7 +100,7 @@ fn api_starters_keep_health_path_logs_and_contract_in_sync() {
             if config {
                 assert_eq!(source.attrs["path"], "${http.path}");
                 let common: serde_yaml::Value =
-                    serde_yaml::from_slice(&files["resources/config/common.yaml"]).unwrap();
+                    serde_yaml::from_slice(&files[".mewl/config/common.yaml"]).unwrap();
                 assert_eq!(common["http"]["path"].as_str(), Some("/api/v1/*"));
             } else {
                 assert_eq!(source.attrs["path"], "/api/v1/*");
@@ -108,7 +108,18 @@ fn api_starters_keep_health_path_logs_and_contract_in_sync() {
             assert!(main.steps[0].attrs["message"].contains("START"));
             assert_eq!(main.steps[1].component, "apikit:router");
             assert!(main.steps[2].attrs["message"].contains("END"));
-            assert!(main.on_error[0].steps[0].attrs["message"].contains("END"));
+            assert!(main.on_error.is_empty());
+            assert_eq!(main.on_error_ref.as_deref(), Some("APIKIT_ERROR_HANDLER"));
+            let handler = &app.files[2];
+            assert_eq!(handler.name, "common/error.xml");
+            let branches = &handler.configs[0].children;
+            assert_eq!(branches.len(), 7);
+            assert_eq!(branches[0].attrs["type"], "APIKIT:BAD_REQUEST");
+            assert_eq!(branches[5].attrs["type"], "APIKIT:NOT_IMPLEMENTED");
+            assert_eq!(branches[6].attrs["type"], "ANY");
+            assert_eq!(branches[6].children[0].component, "ee:transform");
+            assert!(branches[6].children[1].attrs["message"].contains("END"));
+            assert!(files.contains_key(".mewl/dw/apikit-error.dwl"));
             assert_eq!(app.files[0].flows[1].name, r"get:\health:orders-api");
             assert_eq!(app.files[1].name, "implementation/get-health-impl.xml");
             assert_eq!(
@@ -117,7 +128,7 @@ fn api_starters_keep_health_path_logs_and_contract_in_sync() {
             );
 
             let spec: serde_yaml::Value =
-                serde_yaml::from_slice(&files[&format!("resources/api/orders.{extension}")])
+                serde_yaml::from_slice(&files[&format!(".mewl/api/orders.{extension}")])
                     .unwrap();
             let (base, responses, health) = if extension == "raml" {
                 let trait_name = spec["/health"]["get"]["is"][0].as_str().unwrap();

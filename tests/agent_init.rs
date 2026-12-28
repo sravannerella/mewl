@@ -56,7 +56,7 @@ fn codex_installs_shared_skill_without_generating_mule_xml() {
     verify_skill(&output.join(SHARED));
     let app = fs::read_to_string(output.join("orders.mewl")).unwrap();
     assert!(app.contains("example:connector:1.0.0"));
-    assert!(output.join("resources/config/common.yaml").is_file());
+    assert!(output.join(".mewl/config/common.yaml").is_file());
     assert!(!output.join(CLAUDE).exists());
     assert!(!output.join("pom.xml").exists());
     assert!(!output.join("src/main/mule").exists());

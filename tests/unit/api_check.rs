@@ -58,6 +58,10 @@ fn every_published_rule_can_pass_fail_or_be_disabled() {
         for rule in &set.rules {
             let mut policy = Policy {
                 spec: None,
+                application: None,
+                exchange: true,
+                api_rules: Vec::new(),
+                application_rules: Vec::new(),
                 rules: BTreeMap::new(),
             };
             let mut result = evaluation(&catalog);
@@ -118,6 +122,10 @@ fn unknown_rules_invalid_reports_and_wrong_dialect_are_distinct() {
     let catalog = catalog();
     let mut policy = Policy {
         spec: None,
+                application: None,
+                exchange: true,
+                api_rules: Vec::new(),
+                application_rules: Vec::new(),
         rules: BTreeMap::new(),
     };
     let mut observed = evaluation(&catalog);
@@ -146,6 +154,10 @@ fn real_exchange_profiles_return_every_rule_for_raml_and_oas() {
     let root = stage.path().canonicalize().unwrap();
     let policy = Policy {
         spec: None,
+                application: None,
+                exchange: true,
+                api_rules: Vec::new(),
+                application_rules: Vec::new(),
         rules: BTreeMap::new(),
     };
     for (name, source, skip) in [

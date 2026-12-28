@@ -1,6 +1,6 @@
 target/
 node_modules/
-.mewl/
+/.mewl/cache/
 .rusty/
 *.vsix
 /app/

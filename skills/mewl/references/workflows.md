@@ -37,7 +37,7 @@ mewl generate order-api.mewl
 
 Use `--with-api OAS` for an OpenAPI starter. In an existing Mule project, use `mewl . --with-config --with-deps secure-properties:1.3.1` to add environment files and a dependency declaration while preserving existing values. Choose a compatible pinned version for the project. Run `mewl syntax environment-config` for configuration syntax. Initialization creates source files and supporting resources. Generation applies the resulting POM and XML changes.
 
-For an HTTP API, follow the [APIKit contract-first workflow](api-led-architecture.md#build-an-http-api). For APIKit dispatch, read `mewl syntax apikit` and inspect the actual contract before naming or mapping implementation flows. Look under `src/main/resources/api/` or `resources/api/` for the RAML or OAS root. If it is supplied by Maven, resolve the specification dependency identified by the APIKit config. Use `implementation/<method>-<endpoint>-impl.xml` for endpoint implementation and `common/<connector>-common.xml` for connector-specific reuse where applicable. For related Salesforce queries, pass a trusted SOQL template through `vars.soqlQuery` to a shared `salesforce:query` flow. Qualify connector components and inspect their model before supplying connector-specific parameters.
+For an HTTP API, follow the [APIKit contract-first workflow](api-led-architecture.md#build-an-http-api). For APIKit dispatch, read `mewl syntax apikit` and inspect the actual contract before naming or mapping implementation flows. Look under `src/main/resources/api/` or `.mewl/api/` for the RAML or OAS root. If it is supplied by Maven, resolve the specification dependency identified by the APIKit config. Use `implementation/<method>-<endpoint>-impl.xml` for endpoint implementation and `common/<connector>-common.xml` for connector-specific reuse where applicable. For related Salesforce queries, pass a trusted SOQL template through `vars.soqlQuery` to a shared `salesforce:query` flow. Qualify connector components and inspect their model before supplying connector-specific parameters.
 
 ## Handle secrets
 
@@ -50,8 +50,8 @@ For an HTTP API, follow the [APIKit contract-first workflow](api-led-architectur
 | Layer | What to verify |
 | --- | --- |
 | Mewl source | Run `mewl validate order-api.mewl --json` for structure and connector-model diagnostics. |
-| API contract | If the project has an API rules policy, run `mewl check --file api-checks.yaml --json` for per-rule Pass, Fail, and Skip results. |
-| Mule execution | Run existing Maven and MUnit checks where available and safe for the target environment. Review route dispatch, response mapping, property resolution, logs, and retries using available evidence. Create new unit tests only when requested. |
+| API contract | If the project has an API contract or custom API or application rules, run `mewl check --json` for per-rule Pass, Fail, and Skip results. |
+| Mule execution | Review route dispatch, response mapping, property resolution, logs, and retries with the application checklist. Run Maven tests only when writing requested MUnit cases. |
 
 Follow the project’s `AGENTS.md`, any existing project policy, and the bundled practices from `mewl syntax application-checks`. In particular:
 

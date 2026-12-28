@@ -38,7 +38,7 @@ Paths in `fileName` are relative to `src/main/mule`. A flow may omit `source`. A
 
 ## components
 
-Start a component with its component name and put its parameters in the value mapping. Use `{}` when there are no parameters. Use bare names for Mule Core and qualified names for connectors. Put `children`, `description`, `documentation`, or `text` alongside the component key when applicable.
+Start a component with its component name and put its parameters in the value mapping. Use `{}` when there are no parameters. Use bare names for Mule Core and qualified names for connectors. Put `children`, `description`, `display`, or `text` alongside the component key when applicable.
 
 ```yaml
 - http:listener-config: { name: secure-http }
@@ -89,14 +89,16 @@ files:
 Use Try for a connector error that needs local recovery or mapping. Let the flow's existing handler own other failures. When flows share the same policy, define a named global handler and reference it with `on_error_ref`. Each flow can use one handler form.
 
 ```yaml
-configs:
-  components:
-    - error-handler: { name: shared-errors }
-      children:
-        - on-error-propagate: { type: ANY }
-          children:
-            - logger: { level: ERROR, message: "Unhandled flow error" }
 files:
+  - fileName: common/error.xml
+    configs:
+      - error-handler:
+          name: shared-errors
+          on_error:
+            - strategy: propagate
+              error_type: ANY
+              steps:
+                - logger: { level: ERROR, message: "Unhandled flow error" }
   - fileName: order-api.xml
     flows:
       - name: order-api
@@ -105,7 +107,7 @@ files:
         on_error_ref: shared-errors
 ```
 
-The top-level `error-handler` maps to a named Mule global element. Its children use Mule element names and attributes. The referencing flow emits `<error-handler ref="shared-errors"/>`.
+The top-level `error-handler` maps to a named Mule global element. Use `on_error` to define its ordered handlers. The referencing flow emits `<error-handler ref="shared-errors"/>`.
 
 ## routers
 
@@ -137,30 +139,30 @@ source:
 
 ## transform
 
-Group adjacent variable-only transforms in one Transform Message when the outputs are independent and read the same Mule event. Keep separate steps when a later script reads a variable written by the earlier step. Use meaningful camelCase variable names, action-oriented flow names, and short `documentation.name` labels.
+Use one Transform Message per stage for all independent variable assignments. Replace runs of Set Variable and adjacent variable-only transforms with one `transform.variables` mapping. Group values that are read together in one DataWeave object, such as `vars.requestParams.page` and `vars.requestParams.pageSize`. Keep a separate stage when an output depends on a prior variable or a changed Mule event. Give variables meaningful camelCase names and flow references action-oriented targets. Mewl generates Studio labels for transforms and flow references. Set `display` to override a label.
 
 Keep literals and expressions with up to three lines of logic inline. Use a `#[...]` expression or `{ text: ... }` for a complete inline script. Put longer or reused scripts in a `.dwl` resource and reference their paths.
 
 ```yaml
 - transform:
     variables:
-      pageMetadata: dw/account-page-metadata.dwl
+      requestParams: '#[{ page: 1, pageSize: 20, sortField: "Name" }]'
       soqlQuery: dw/account-query.dwl
-  documentation: { name: Prepare account query and page metadata }
+  display: Prepare account query and page metadata
 - flow-ref: { name: query-salesforce-records }
-  documentation: { name: Query Salesforce records }
+  display: Query Salesforce records
 - transform:
     payload: dw/account-response.dwl
     variables:
       httpStatus: 200
       recordCount: '#[sizeOf(payload)]'
-  documentation: { name: Build account response }
+  display: Build account response
 ```
 
 
 ## environment_config
 
-Use `mewl . --with-config` to add configuration for the environments in `mewl.defaults.yaml`. With no file, the built-in environments are dev, QA, and prod. Run `mewl defaults` to inspect the effective settings. Add `--with-deps secure-properties:1.3.1` when the project needs environment-specific encrypted values.
+Use `mewl . --with-config` to add configuration for the environments in `.mewl/defaults.yaml`. With no file, the built-in environments are dev, QA, and prod. Run `mewl defaults` to inspect the effective settings. Add `--with-deps secure-properties:1.3.1` when the project needs environment-specific encrypted values.
 
 ```yaml
 configs:
@@ -193,7 +195,7 @@ Use `ee:dynamic-evaluate` to evaluate a trusted DataWeave script selected by an 
 
 Set root `api: true` to require a named APIKit config and an HTTP entry flow that reaches its router. Mewl sets this flag when you initialize with `--with-api`. Use one HTTP listener per APIKit config. Contract operations live in dispatch and implementation flows without separate listeners.
 
-The APIKit starter uses a listener and router in the main flow. APIKit dispatches to a flow named by the HTTP method, resource path, and APIKit config name. For example, `get:\health:sample-api` handles `GET /health` for the `sample-api` config. Keep the backslash in the YAML flow name. Use a plain or single-quoted scalar.
+The APIKit starter uses a listener and router in the main flow and references `APIKIT_ERROR_HANDLER` from `common/error.xml`. The handler sets the JSON error payload and status used by the listener. [Reusable APIKit errors](apikit-errors.md) APIKit dispatches to a flow named by the HTTP method, resource path, and APIKit config name. For example, `get:\health:sample-api` handles `GET /health` for the `sample-api` config. Use backslashes for path separators and parentheses for parameters in native flow names. For example, keep `/orders/{id}` in RAML or OpenAPI and name its dispatch flow `get:\orders\(id):sample-api`. Use a plain or single-quoted YAML scalar. Explicit APIKit mapping resources use contract paths with braces.
 
 ```yaml
 files:
@@ -204,6 +206,7 @@ files:
           http:listener: { config-ref: health-http, path: '/api/v1/*' }
         steps:
           - apikit:router: { config-ref: sample-api }
+        on_error_ref: APIKIT_ERROR_HANDLER
       - name: get:\health:sample-api
         steps:
           - flow-ref: { name: health-implementation }

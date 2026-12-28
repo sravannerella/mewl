@@ -48,6 +48,12 @@ Use **Mewl: Uninstall** when you want VS Code to ask whether to also remove its 
 
 Run `mewl generate tests` to start a separate MUnit definition from existing flows. [Experimental MUnit and Postman guide](docs/munit.md)
 
+Use `mewl install <connector>` to add and install a dependency in the current application, or `mewl install --project .` to load models from an existing POM. Use `mewl generate --pom-only` for a POM-only update.
+
+Run `mewl check` to evaluate Exchange rules and your own API endpoint and Mule flow rules.
+
+[Project checks and defaults](docs/project-checks.md) · [Reusable APIKit errors](docs/apikit-errors.md) · [Command inventory](docs/command-inventory.md)
+
 ## Install the agent skill
 
 Install the standalone CLI, then run one of these commands from your Mule project.

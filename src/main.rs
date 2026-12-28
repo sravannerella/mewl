@@ -36,10 +36,14 @@ const XSD: &str = "http://www.w3.org/2001/XMLSchema";
 #[derive(Parser)]
 #[command(
     version,
+    disable_version_flag = true,
     about = "Generate Mule XML from YAML",
     after_help = "Typical workflow: mewl . → mewl install → mewl validate --json → mewl generate\nUse 'mewl help <command>' for usage examples and 'mewl syntax' for the local authoring guide.\nCLI reference: https://github.com/sravannerella/mule-rusty/blob/main/docs/cli.md"
 )]
 struct Cli {
+    /// Print the Mewl version.
+    #[arg(short = 'v', short_alias = 'V', long = "version", action = clap::ArgAction::Version)]
+    version: (),
     #[command(subcommand)]
     command: Command,
 }
@@ -75,12 +79,18 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Check an API contract against pinned Exchange governance rules.
-    #[command(after_help = "Example: mewl check --file api-checks.yaml --json")]
+    /// Upgrade locally known connector models to the latest published releases.
+    #[command(after_help = "Examples:\n  mewl upgrade connectors\n  mewl upgrade connectors salesforce")]
+    Upgrade {
+        #[command(subcommand)]
+        command: UpgradeCommand,
+    },
+    /// Check an API contract or Mule application against project and Exchange rules.
+    #[command(after_help = "Example: mewl check --file .mewl/api-checks.yaml --json")]
     Check {
-        /// YAML policy containing the API path and per-rule toggles.
+        /// YAML policy containing the API path and per-rule toggles. Defaults to .mewl/api-checks.yaml.
         #[arg(long)]
-        file: PathBuf,
+        file: Option<PathBuf>,
         /// Override the API entry file specified in the policy.
         #[arg(long)]
         spec: Option<PathBuf>,
@@ -124,33 +134,25 @@ enum Command {
     /// Remove this binary or an explicitly selected older prebuilt binary.
     #[command(after_help = "Example: mewl uninstall /path/to/old/mewl")]
     Uninstall { binary: Option<PathBuf> },
-    /// Create a starter Maven POM for a new project.
-    #[command(after_help = "Example: mewl plan order-api.mewl --output staging")]
-    Plan {
-        input: Option<PathBuf>,
-        #[arg(long, default_value = ".")]
-        output: PathBuf,
-    },
-    /// Cache connector models from a YAML file or an existing Maven project.
-    #[command(after_help = "Example: mewl prepare .")]
-    Prepare {
-        input: Option<PathBuf>,
-    },
-    /// Download and cache a specific connector version.
-    #[command(hide = true)]
-    #[command(after_help = "Example: mewl fetch http 1.10.3")]
-    Fetch { connector: String, version: String },
-    /// Install the dependencies declared by a Mule YAML application.
-    #[command(visible_alias = "i", alias = "fetch-all")]
-    #[command(after_help = "Example: mewl install order-api.mewl")]
+    /// Install project dependencies or add connectors and install them.
+    #[command(visible_alias = "i")]
+    #[command(after_help = "Examples:\n  mewl install\n  mewl install http:1.10.3,vm --file order-api.mewl\n  mewl install --project legacy-app\n  mewl install --cache-only http:1.10.3")]
     Install {
-        input: Option<PathBuf>,
+        /// Application file, Maven project directory, or comma-separated connectors.
+        input: Option<String>,
+        /// Application to update when adding connectors.
+        #[arg(long, conflicts_with_all = ["project", "cache_only"])]
+        file: Option<PathBuf>,
+        /// Cache dependencies directly from a Maven project POM.
+        #[arg(long, conflicts_with_all = ["input", "stdin", "cache_only"])]
+        project: Option<PathBuf>,
+        /// Cache exact connector versions without editing a project.
+        #[arg(long, requires = "input", conflicts_with = "stdin")]
+        cache_only: bool,
+        /// Cache connector models from standard input without writing a POM.
         #[arg(long)]
         stdin: bool,
     },
-    /// Add comma-separated connector references to an existing Mewl file.
-    #[command(after_help = "Example: mewl add-deps http:1.10.3,vm order-api.mewl")]
-    AddDeps { dependencies: String, input: Option<PathBuf> },
     /// Add missing property references to common.yaml.
     #[command(after_help = "Example: mewl sync-properties order-api.mewl")]
     SyncProperties { input: Option<PathBuf> },
@@ -205,14 +207,6 @@ enum Command {
         #[arg(long)]
         stdin: bool,
     },
-    /// Compatibility command for generating into an existing project.
-    #[command(hide = true)]
-    #[command(after_help = "Example: mewl emit order-api.mewl --project .")]
-    Emit {
-        input: PathBuf,
-        #[arg(long, default_value = ".")]
-        project: PathBuf,
-    },
     /// Generate Mule project files in the current directory.
     #[command(after_help = "Example: mewl generate order-api.mewl")]
     Generate {
@@ -226,6 +220,9 @@ enum Command {
         prepared: Option<PathBuf>,
         #[arg(long, default_value = ".")]
         output: PathBuf,
+        /// Write or preview only pom.xml.
+        #[arg(long, conflicts_with_all = ["projects", "prepared", "allow_xml_drift"])]
+        pom_only: bool,
         /// Compute and report changes without writing project files or installing dependencies.
         #[arg(long)]
         dry_run: bool,
@@ -235,6 +232,15 @@ enum Command {
         /// Overwrite managed XML that has changed since the last generation.
         #[arg(long)]
         allow_xml_drift: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum UpgradeCommand {
+    /// Refresh connector models known to the local cache and saved nicknames.
+    Connectors {
+        /// Filter by prefix, nickname, or Maven coordinate.
+        query: Option<String>,
     },
 }
 
@@ -365,8 +371,11 @@ impl Serialize for Node {
         if let Some(description) = &self.description {
             map.serialize_entry("description", description)?;
         }
-        if !self.documentation.is_empty() {
-            map.serialize_entry("documentation", &self.documentation)?;
+        if let Some(display) = &self.documentation.name {
+            map.serialize_entry("display", display)?;
+        }
+        if let Some(id) = &self.documentation.id {
+            map.serialize_entry("documentation", &Documentation { name: None, id: Some(id.clone()) })?;
         }
         if folded.is_none() && !self.children.is_empty() {
             map.serialize_entry("children", &self.children)?;
@@ -392,12 +401,13 @@ impl<'de> Deserialize<'de> for Node {
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Node, A::Error> {
                 let component: String = map.next_key()?.ok_or_else(|| Error::custom("Expected a component key"))?;
-                if matches!(component.as_str(), "component" | "parameters" | "attrs" | "children" | "text" | "description" | "documentation" | "fileName") {
+                if matches!(component.as_str(), "component" | "parameters" | "attrs" | "children" | "text" | "description" | "display" | "documentation" | "fileName") {
                     return Err(Error::custom("Start with the component name as the key, for example logger: { message: Hello }"));
                 }
                 let body = map.next_value::<Option<Map<serde_yaml::Value>>>()?.unwrap_or_default();
                 let mut node = authoring::lower(component, body).map_err(Error::custom)?;
                 let mut seen = BTreeSet::new();
+                let mut display = None;
                 while let Some(key) = map.next_key::<String>()? {
                     if !seen.insert(key.clone()) {
                         return Err(Error::custom(format!("Duplicate component property {key}")));
@@ -405,13 +415,15 @@ impl<'de> Deserialize<'de> for Node {
                     match key.as_str() {
                         "fileName" => node.file_name = map.next_value()?,
                         "description" => node.description = map.next_value()?,
+                        "display" => display = map.next_value()?,
                         "documentation" => node.documentation = map.next_value()?,
                         "children" if node.children.is_empty() => node.children = map.next_value()?,
                         "children" => return Err(Error::custom("Use shorthand fields or children on this component, not both")),
                         "text" => node.text = map.next_value()?,
-                        _ => return Err(Error::unknown_field(&key, &["fileName", "description", "documentation", "children", "text"])),
+                        _ => return Err(Error::unknown_field(&key, &["fileName", "description", "display", "documentation", "children", "text"])),
                     }
                 }
+                node.documentation.name = display.or(node.documentation.name);
                 Ok(node)
             }
         }
@@ -441,6 +453,8 @@ struct Flow {
     description: Option<String>,
     #[serde(default, skip_serializing_if = "Documentation::is_empty")]
     documentation: Documentation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    display: Option<String>,
     #[serde(default, skip_serializing_if = "FlowKind::is_flow")]
     kind: FlowKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -459,6 +473,8 @@ struct Handler {
     description: Option<String>,
     #[serde(default, skip_serializing_if = "Documentation::is_empty")]
     documentation: Documentation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    display: Option<String>,
     error_type: String,
     steps: Vec<Node>,
 }
@@ -804,12 +820,13 @@ fn default_format_version() -> u32 {
 fn documentation_attrs(
     description: Option<&str>,
     documentation: &Documentation,
+    default_name: Option<&str>,
     used: &mut BTreeSet<String>,
 ) -> Result<String> {
     let mut attrs = String::new();
     for (key, value) in [
         ("description", description),
-        ("name", documentation.name.as_deref()),
+        ("name", default_name.or(documentation.name.as_deref())),
         ("id", documentation.id.as_deref()),
     ] {
         if let Some(value) = value {
@@ -820,7 +837,41 @@ fn documentation_attrs(
     Ok(attrs)
 }
 
-fn node_xml(n: &Node, used: &mut BTreeSet<String>) -> Result<String> {
+fn step_label(node: &Node) -> Option<String> {
+    match node.component.as_str() {
+        "core:flow-ref" | "flow-ref" => {
+            let target = node.attrs.get("name")
+                .filter(|name| !name.is_empty() && !name.contains("#[") && !name.contains("${"));
+            Some(match target {
+                Some(name) => format!("Call {}", name.replace(['-', '_'], " ")),
+                None => "Flow Reference".into(),
+            })
+        }
+        "ee:transform" => {
+            let mut outputs = Vec::new();
+            for output in node.children.iter().flat_map(|child| &child.children) {
+                match output.component.as_str() {
+                    "ee:set-payload" => outputs.push("payload"),
+                    "ee:set-attributes" => outputs.push("attributes"),
+                    "ee:set-variable" => {
+                        if let Some(name) = output.attrs.get("variableName") {
+                            outputs.push(name);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Some(match outputs.len() {
+                0 => "Transform Message".into(),
+                1..=3 => format!("Transform {}", outputs.join(", ")),
+                count => format!("Transform {}, {} and {} more", outputs[0], outputs[1], count - 2),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn node_xml(n: &Node, used: &mut BTreeSet<String>, label_steps: bool, renamed_flows: &Map<String>) -> Result<String> {
     let (prefix, element) = split(&n.component)?;
     used.insert(prefix.to_owned());
     let tag = if prefix == "core" {
@@ -828,8 +879,28 @@ fn node_xml(n: &Node, used: &mut BTreeSet<String>) -> Result<String> {
     } else {
         &n.component
     };
-    let attributes =
-        attrs(&n.attrs)? + &documentation_attrs(n.description.as_deref(), &n.documentation, used)?;
+    let fallback = if label_steps && n.documentation.name.is_none() {
+        step_label(n)
+    } else {
+        None
+    };
+    let reference_field = match n.component.as_str() {
+        "flow-ref" | "core:flow-ref" => Some("name"),
+        "apikit:flow-mapping" => Some("flow-ref"),
+        "api-gateway:autodiscovery" => Some("flowRef"),
+        _ => None,
+    };
+    let mut rewritten = None;
+    if let Some(key) = reference_field {
+        if let Some(name) = n.attrs.get(key).and_then(|name| renamed_flows.get(name)) {
+            let mut updated = n.attrs.clone();
+            updated.insert(key.into(), name.clone());
+            rewritten = Some(updated);
+        }
+    }
+    let attributes = attrs(rewritten.as_ref().unwrap_or(&n.attrs))? + &documentation_attrs(
+        n.description.as_deref(), &n.documentation, fallback.as_deref(), used,
+    )?;
     if let Some(text) = &n.text {
         return Ok(format!("<{tag}{attributes}>{}</{tag}>\n", esc(text)?));
     }
@@ -838,7 +909,7 @@ fn node_xml(n: &Node, used: &mut BTreeSet<String>) -> Result<String> {
     }
     let mut nested = String::new();
     for child in &n.children {
-        nested.push_str(&node_xml(child, used)?);
+        nested.push_str(&node_xml(child, used, label_steps, renamed_flows)?);
     }
     Ok(format!("<{tag}{attributes}>\n{nested}</{tag}>\n"))
 }
@@ -868,7 +939,7 @@ fn safe_resource_name(name: &str) -> Result<()> {
 
 fn local_resource(base: &Path, name: &str) -> Result<Vec<u8>> {
     find_local_resource(base, name)?.with_context(|| format!(
-        "Resource {name} was not found in resources/ or the Maven project's src/main/resources/"
+        "Resource {name} was not found in .mewl/ or the Maven project's src/main/resources/"
     ))
 }
 
@@ -880,19 +951,28 @@ fn find_local_resource(base: &Path, name: &str) -> Result<Option<Vec<u8>>> {
         .ancestors()
         .find(|directory| directory.join("pom.xml").is_file())
         .map(|directory| directory.join("src/main/resources"));
-    for root in maven_resources.into_iter().chain([base.join("resources"), base.join("src/main/resources")]) {
-        let file = match root.join(rel).canonicalize() {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        };
-        ensure!(
-            file.starts_with(root.canonicalize()?),
-            "Resource escaped root: {name}"
-        );
-        return fs::read(file).map(Some).with_context(|| format!("Cannot read resource {name}"));
+    for root in std::iter::once(base.join(portable::DEFAULT_DIRECTORY))
+        .chain(maven_resources)
+        .chain([base.join("resources"), base.join("src/main/resources")])
+    {
+        if let Some(bytes) = read_resource(&root, rel)? {
+            return Ok(Some(bytes));
+        }
     }
     Ok(None)
+}
+
+fn read_resource(root: &Path, rel: &Path) -> Result<Option<Vec<u8>>> {
+    let file = match root.join(rel).canonicalize() {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        file.starts_with(root.canonicalize()?),
+        "Resource escaped root: {}", rel.display()
+    );
+    fs::read(&file).map(Some).with_context(|| format!("Cannot read resource {}", file.display()))
 }
 impl Node {
     fn is_regular_properties(&self) -> bool {
@@ -1010,11 +1090,12 @@ fn compile_validated(a: &App, r: &Registry, base: &Path) -> Result<Map<Vec<u8>>>
             entry.insert(local_resource(base, resource)?);
         }
     }
+    project::add_authored_api_files(base, a, &mut files)?;
     properties::copy_environment_files(a, base, None, &mut files)?;
-    render_application(a, r, files)
+    render_application(a, r, files, true)
 }
 
-fn render_application(a: &App, r: &Registry, mut files: Map<Vec<u8>>) -> Result<Map<Vec<u8>>> {
+fn render_application(a: &App, r: &Registry, mut files: Map<Vec<u8>>, label_steps: bool) -> Result<Map<Vec<u8>>> {
     xml_name(&a.name)?;
     let mut config_names = BTreeSet::new();
     for c in a.configuration_nodes() {
@@ -1025,15 +1106,16 @@ fn render_application(a: &App, r: &Registry, mut files: Map<Vec<u8>>) -> Result<
             "Duplicate configuration {name}"
         );
     }
+    let renamed_flows = if label_steps { apikit_lint::renamed_flows(a)? } else { Map::new() };
     let mut configs: Map<(String, BTreeSet<String>)> = Map::new();
     for config in a.configs.components() {
         let (body, modules) = configs.entry(a.configs.file_name(config).into()).or_default();
-        body.push_str(&node_xml(config, modules)?);
+        body.push_str(&node_xml(config, modules, label_steps, &renamed_flows)?);
     }
     for file in &a.files {
         for config in &file.configs {
             let (body, modules) = configs.entry(file.name.clone()).or_default();
-            body.push_str(&node_xml(config, modules)?);
+            body.push_str(&node_xml(config, modules, label_steps, &renamed_flows)?);
         }
     }
     for (name, flows) in a.flow_files() {
@@ -1046,16 +1128,16 @@ fn render_application(a: &App, r: &Registry, mut files: Map<Vec<u8>>) -> Result<
                 "flow"
             };
             let description =
-                documentation_attrs(f.description.as_deref(), &f.documentation, &mut used)?;
+                documentation_attrs(f.description.as_deref(), &f.documentation, f.display.as_deref(), &mut used)?;
             body.push_str(&format!(
                 "<{tag} name=\"{}\"{description}>\n",
-                esc(&f.name)?
+                esc(renamed_flows.get(&f.name).unwrap_or(&f.name))?
             ));
             if let Some(n) = &f.source {
-                body.push_str(&node_xml(n, &mut used)?);
+                body.push_str(&node_xml(n, &mut used, label_steps, &renamed_flows)?);
             }
             for n in &f.steps {
-                body.push_str(&node_xml(n, &mut used)?);
+                body.push_str(&node_xml(n, &mut used, label_steps, &renamed_flows)?);
             }
             if let Some(reference) = &f.on_error_ref {
                 body.push_str(&format!("<error-handler ref=\"{}\"/>\n", esc(reference)?));
@@ -1065,13 +1147,13 @@ fn render_application(a: &App, r: &Registry, mut files: Map<Vec<u8>>) -> Result<
                     let tag = h.strategy.xml_tag();
                     ensure!(!h.steps.is_empty(), "Empty error handler");
                     let description =
-                        documentation_attrs(h.description.as_deref(), &h.documentation, &mut used)?;
+                        documentation_attrs(h.description.as_deref(), &h.documentation, h.display.as_deref(), &mut used)?;
                     body.push_str(&format!(
                         "<{tag} type=\"{}\"{description}>\n",
                         esc(&h.error_type)?
                     ));
                     for n in &h.steps {
-                        body.push_str(&node_xml(n, &mut used)?);
+                        body.push_str(&node_xml(n, &mut used, label_steps, &renamed_flows)?);
                     }
                     body.push_str(&format!("</{tag}>\n"));
                 }
@@ -1335,7 +1417,7 @@ fn first_document(directory: &Path) -> Result<Option<PathBuf>> {
         let entry = entry?;
         let name = PathBuf::from(entry.file_name());
         let lower_name = name.to_string_lossy().to_ascii_lowercase();
-        if lower_name == defaults::FILE || lower_name.ends_with(".tests.mewl") {
+        if matches!(lower_name.as_str(), defaults::LEGACY_FILE | project::LEGACY_CHECK_POLICY) || lower_name.ends_with(".tests.mewl") {
             continue;
         }
         let Some(extension) = name.extension().and_then(|ext| ext.to_str()) else {
@@ -1485,11 +1567,17 @@ fn plan_generation(input: &Path, prepared: Option<&Path>, output: &Path, options
     if let Some(receipt) = receipt {
         files.insert(project::RECEIPT.into(), receipt);
     }
-    preflight::application_changes(output, files, property, project.is_some(), options)
+    preflight::application_changes(input_base(input), output, files, property, project.is_some(), options)
 }
 
 fn install(input: &Path, stdin: bool) -> Result<()> {
-    let mut app: App = if stdin {
+    install_dependencies(input, stdin, None)
+}
+
+fn install_dependencies(input: &Path, stdin: bool, source: Option<project::FileChange>) -> Result<()> {
+    let mut app: App = if let Some(change) = &source {
+        serde_yaml::from_slice(change.after.as_deref().context("Missing updated application")?)?
+    } else if stdin {
         serde_yaml::from_reader(std::io::stdin().lock()).context("Invalid Mule application YAML")?
     } else {
         load(input)?
@@ -1497,37 +1585,129 @@ fn install(input: &Path, stdin: bool) -> Result<()> {
     app.resolve_dependencies()?;
     app.require_pinned_dependencies()?;
     let assets = app.assets(input_base(input))?;
-    let has_exported_pom = assets.contains_key("pom.xml");
-    let project = input_project(input);
-    if let Some(project) = &project {
-        if models::registry(Some(project)).is_err() {
-            project::prepare(project)?;
+    let existing_project = input_project(input);
+    let root = existing_project.as_deref().unwrap_or_else(|| input_base(input)).canonicalize()?;
+    let path = project::output_path(&root, "pom.xml")?;
+    let original = existing_project.as_ref().map(|_| fs::read(&path)).transpose()?;
+    let pinned = app.pinned_dependencies();
+    let base = if original.is_some() {
+        project::cached_project_registry(&root)?
+    } else {
+        models::builtins()
+    };
+    let starter = if original.is_none() { declared_pom(&app, &assets)? } else { None };
+    let mut receipt = None;
+    let mut updated_pom = None;
+    if let Some(pom) = original.as_ref().or(starter.as_ref()) {
+        let merged = project::merge_pom_dependencies(std::str::from_utf8(pom)?, &pinned, &base)?;
+        let effective = project::api_resolution_pom(&merged)?.unwrap_or(merged);
+        let missing = !models::missing_dependencies(&app)?.is_empty();
+        let needs_pom_models = (pinned.is_empty() || assets.contains_key("pom.xml"))
+            && existing_project.as_deref().is_none_or(|root| models::registry(Some(root)).is_err());
+        if missing || needs_pom_models {
+            receipt = Some(if original.is_none() && assets.keys().any(|path| path.starts_with(".mvn/")) {
+                project::resolve_pom(effective.as_bytes(), &assets)?.1
+            } else {
+                project::resolve_install_pom(&root, &effective)?
+            });
         }
-    } else if has_exported_pom || !models::missing_dependencies(&app)?.is_empty() {
-        if let Some(pom) = declared_pom(&app, &assets)? {
-            project::resolve_pom(&pom, &assets)?;
-        }
-    }
-    if project.is_some() || has_exported_pom {
-        let dependencies = models::missing_dependencies(&app)?.into_iter()
-            .filter_map(|index| app.dependencies[index].pinned().cloned())
-            .collect::<Vec<_>>();
-        if !dependencies.is_empty() {
-            let pom = render_pom(&app, &dependencies, project::STARTER_RUNTIME, "4.10.4")?;
-            project::resolve_pom(pom.as_bytes(), &assets)?;
-        }
+        updated_pom = Some(effective.into_bytes());
     }
     if !models::missing_dependencies(&app)?.is_empty() {
         bail!("Some dependencies are still missing from the local cache. Run mewl validate to see which ones.");
+    }
+    if !stdin {
+        let updated_source = source.is_some();
+        let updated_pom = updated_pom.filter(|pom| original.as_ref() != Some(pom));
+        let wrote_pom = updated_pom.is_some();
+        let mut changes: Vec<_> = source.into_iter().collect();
+        if let Some(pom) = updated_pom {
+            changes.push(project::FileChange::new(path.clone(), original, pom));
+        }
+        if let Some(receipt) = receipt {
+            changes.extend(project::plan_changes(&root, Map::from([(project::RECEIPT.into(), receipt)]), true)?);
+        }
+        project::apply_changes(changes)?;
+        if updated_source {
+            println!("Updated dependencies in {}", input.display());
+        }
+        if wrote_pom {
+            println!("Maven dependencies: {}", path.display());
+        }
     }
     println!("Installed project dependencies");
     println!("Model database: {}", models::home()?.join("models.sqlite3").display());
     Ok(())
 }
 
+fn install_command(
+    input: Option<String>,
+    file: Option<PathBuf>,
+    project: Option<PathBuf>,
+    cache_only: bool,
+    stdin: bool,
+) -> Result<()> {
+    if let Some(root) = project {
+        return project::prepare(&root);
+    }
+    let Some(input) = input else {
+        return if let Some(file) = file {
+            install(&file, stdin)
+        } else if stdin {
+            install(&document_input(None, true)?, true)
+        } else {
+            prepare_input(None)
+        };
+    };
+    let path = Path::new(&input);
+    let looks_like_file = path.extension().and_then(|suffix| suffix.to_str())
+        .is_some_and(|suffix| matches!(suffix.to_ascii_lowercase().as_str(), "mewl" | "yaml" | "yml"));
+    if !cache_only && file.is_none() && (path.exists() || looks_like_file || stdin) {
+        return if stdin { install(path, true) } else { prepare_input(Some(path.into())) };
+    }
+    ensure!(!stdin, "Use a saved application to add dependencies");
+    let target = if cache_only { None } else { Some(document_input(file, false)?) };
+    let dependencies = project::dependency_arguments(input.split(','))?
+        .into_iter().map(|reference| models::resolve_install_reference(reference, cache_only))
+        .collect::<Result<Vec<_>>>()?;
+    if let Some(target) = target {
+        let source = project::stage_dependencies(&target, &dependencies)?;
+        install_dependencies(&target, false, source)
+    } else {
+        for dependency in dependencies {
+            let dependency = dependency.pinned().context("Expected a pinned connector")?;
+            models::fetch(&format!("{}:{}", dependency.group, dependency.artifact), &dependency.version)?;
+        }
+        Ok(())
+    }
+}
+
+fn plan_pom(input: &Path, output: &Path) -> Result<Vec<project::FileChange>> {
+    let mut app: App = load(input)?;
+    app.resolve_dependencies()?;
+    app.require_pinned_dependencies()?;
+    let assets = app.assets(input_base(input))?;
+    let pom_path = output.join("pom.xml");
+    let pom = if pom_path.is_file() {
+        let source = fs::read_to_string(&pom_path)?;
+        let registry = project::cached_project_registry(output)?;
+        let merged = project::merge_pom_dependencies(&source, &app.pinned_dependencies(), &registry)?;
+        project::api_resolution_pom(&merged)?.unwrap_or(merged).into_bytes()
+    } else if let Some(pom) = declared_pom(&app, &assets)? {
+        let merged = project::merge_pom_dependencies(std::str::from_utf8(&pom)?, &app.pinned_dependencies(), &models::builtins())?;
+        project::api_resolution_pom(&merged)?.unwrap_or(merged).into_bytes()
+    } else {
+        let registry = models::registry_for_dependencies(None, &app.pinned_dependencies())?;
+        let files = lint::checked_compile(&mut app, &registry, input_base(input))?;
+        starter_pom(&app, &registry, &files)?.into_bytes()
+    };
+    project::plan_changes(output, Map::from([("pom.xml".into(), pom)]), true)
+}
+
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Defaults { project } => defaults::show(&project),
+        Command::Upgrade { command: UpgradeCommand::Connectors { query } } => models::upgrade_connectors(query.as_deref()),
         Command::Connectors { query, json } => models::list_connectors(query.as_deref(), json),
         Command::Search { query, limit, offset, json } => exchange::search(&query.join(" "), limit, offset, json),
         Command::Resolve { reference } => {
@@ -1541,7 +1721,7 @@ fn main() -> Result<()> {
             println!("{}:{}:{}", dependency.group, dependency.artifact, dependency.version);
             Ok(())
         }
-        Command::Check { file, spec, json } => match api_check::run(&file, spec.as_deref(), json) {
+        Command::Check { file, spec, json } => match api_check::run(file.as_deref(), spec.as_deref(), json) {
             Ok(false) => Ok(()),
             Ok(true) => std::process::exit(1),
             Err(error) => {
@@ -1572,30 +1752,7 @@ fn main() -> Result<()> {
         }
 
         Command::Uninstall { binary } => uninstall::run(binary),
-        Command::Plan { input, output } => {
-            let input = document_input(input, false)?;
-            let mut app: App = load(&input)?;
-            app.resolve_dependencies()?;
-            app.require_pinned_dependencies()?;
-            let assets = app.assets(input_base(&input))?;
-            let pom = if let Some(pom) = declared_pom(&app, &assets)? {
-                pom
-            } else {
-                let registry = models::registry_for_dependencies(None, &app.pinned_dependencies())?;
-                let files = lint::checked_compile(&mut app, &registry, input_base(&input))?;
-                starter_pom(&app, &registry, &files)?.into_bytes()
-            };
-            project::write_generated(&output, Map::from([("pom.xml".into(), pom)]))?;
-            println!("Starter POM at {}", output.join("pom.xml").display());
-            Ok(())
-        }
-        Command::Prepare { input } => prepare_input(input),
-        Command::Fetch { connector, version } => models::fetch(&connector, &version),
-        Command::Install { input, stdin } => install(&document_input(input, stdin)?, stdin),
-        Command::AddDeps { dependencies, input } => {
-            let input = document_input(input, false)?;
-            project::add_dependencies(&input, &project::dependency_arguments(dependencies.split(','))?)
-        }
+        Command::Install { input, file, project, cache_only, stdin } => install_command(input, file, project, cache_only, stdin),
         Command::SyncProperties { input } => {
             let input = document_input(input, false)?;
             properties::sync(&input, &load(&input)?).map(|_| ())
@@ -1622,20 +1779,17 @@ fn main() -> Result<()> {
             output,
         } => project::restore(&project, &input, &output),
         Command::Inspect { jar, cache } => inspect(&jar, &cache),
-        Command::Emit { input, project } => {
-            let options = preflight::Options::default();
-            let changes = preflight::finish(plan_generation(&input, Some(&project), &project, options)?, options)?;
-            preflight::report(&changes, false, false)
-        },
-        Command::Generate { command, input, projects, prepared, output, dry_run, json, allow_xml_drift } => {
+        Command::Generate { command, input, projects, prepared, output, pom_only, dry_run, json, allow_xml_drift } => {
             if let Some(GenerateCommand::Tests(args)) = command {
                 ensure!(input.is_none() && projects.is_empty() && prepared.is_none() && output == Path::new(".")
-                    && !dry_run && !json && !allow_xml_drift,
+                    && !pom_only && !dry_run && !json && !allow_xml_drift,
                     "Use the test options after 'mewl generate tests'.");
                 return munit::run(args);
             }
             let options = preflight::Options { dry_run, allow_xml_drift };
-            let result = if projects.is_empty() {
+            let result = if pom_only {
+                plan_pom(&document_input(input, false)?, &output)
+            } else if projects.is_empty() {
                 plan_generation(&document_input(input, false)?, prepared.as_deref(), &output, options)
             } else {
                 batch::plan_generation(&projects, &output, options)

@@ -118,10 +118,43 @@ fn descendants(nodes: &[Node]) -> impl Iterator<Item = &Node> {
     })
 }
 
+fn encode_resource(path: &str) -> String {
+    path.replace('/', "\\").replace('{', "(").replace('}', ")")
+}
+
+pub(super) fn flow_name(action: &str, path: &str, config: &str) -> String {
+    format!("{action}:{}:{config}", encode_resource(path))
+}
+
+// Limit rewrites to native APIKit routes owned by a config in the application.
+pub(super) fn renamed_flows(app: &App) -> Result<super::Map<String>> {
+    let configs: BTreeSet<_> = app.configuration_nodes()
+        .filter(|node| node.component == "apikit:config")
+        .filter_map(|node| node.attrs.get("name"))
+        .collect();
+    let mut renamed = super::Map::new();
+    let mut names = BTreeSet::new();
+    for (_, flows) in app.flow_files() {
+        for flow in flows {
+            let mut name = flow.name.clone();
+            if configs.iter().any(|config| native_route(&name, config).is_some()) {
+                let (method, tail) = name.split_once(':').context("Invalid native APIKit flow name")?;
+                let (path, suffix) = tail.split_once(':').context("Missing APIKit config in flow name")?;
+                name = format!("{method}:{}:{suffix}", encode_resource(path));
+            }
+            anyhow::ensure!(names.insert(name.clone()), "Duplicate flow name after APIKit route encoding: {name}");
+            if flow.name != name {
+                renamed.insert(flow.name.clone(), name);
+            }
+        }
+    }
+    Ok(renamed)
+}
+
 fn native_route(name: &str, config: &str) -> Option<(String, String)> {
     let exact = name.strip_suffix(config)?.strip_suffix(':')?;
     let (action, resource) = exact.split_once(':')?;
-    let resource = resource.split(':').next()?.replace('\\', "/");
+    let resource = resource.split(':').next()?.replace('\\', "/").replace('(', "{").replace(')', "}");
     (METHODS.contains(&action) && resource.starts_with('/')).then(|| (action.into(), resource))
 }
 
@@ -243,6 +276,7 @@ fn has_local_contract(input: &Path, app: &App) -> Result<bool> {
 
     let base = super::input_base(input);
     let mut roots = vec![
+        base.join(".mewl/api"),
         base.join("resources/api"),
         base.join("src/main/resources/api"),
     ];
@@ -579,7 +613,7 @@ pub(super) fn check(
             }
         }
         for (action, path) in contract.operations.difference(&implemented) {
-            let expected = format!("{action}:{}:{name}", path.replace('/', "\\"));
+            let expected = flow_name(action, path, name);
             diagnostics.push(location(Diagnostic::new("apikit-missing-route", format!(
                 "`{spec}` declares {} {path}. Add a flow named `{expected}` or an explicit APIKit mapping.", action.to_uppercase()
             )), first.0, first.1, "steps"));

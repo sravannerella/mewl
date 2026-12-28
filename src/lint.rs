@@ -20,6 +20,18 @@ pub(super) enum Segment {
     Index(usize),
 }
 
+// Mule's schema lists core errors, but connectors and applications can add
+// namespaced errors at runtime. Handlers also accept a comma-separated list.
+fn handler_error_types(value: &str, core: &[String]) -> bool {
+    let identifier = |part: &str| {
+        !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    };
+    value.split(',').map(str::trim).all(|kind| {
+        core.iter().any(|entry| entry == kind)
+            || kind.split_once(':').is_some_and(|(namespace, name)| identifier(namespace) && identifier(name))
+    })
+}
+
 #[derive(Serialize)]
 pub(super) struct Diagnostic {
     code: &'static str,
@@ -236,6 +248,9 @@ impl Model<'_> {
                     && !expression
                     && !parameter.choices.is_empty()
                     && !parameter.choices.contains(value)
+                    && !(key == "type"
+                        && matches!(node.component.as_str(), "core:on-error-continue" | "core:on-error-propagate")
+                        && handler_error_types(value, &parameter.choices))
                 {
                     diagnostics.push(
                         Diagnostic::new(

@@ -27,7 +27,10 @@ pub(super) fn copy_environment_files(
         for resource in environment_paths(pattern, &defaults) {
             super::safe_resource_name(&resource)?;
             let output = format!("src/main/resources/{resource}");
-            if files.contains_key(&output) || project_root.is_some_and(|root| root.join(&output).is_file()) {
+            if let Some(bytes) = super::read_resource(&base.join(super::portable::DEFAULT_DIRECTORY), Path::new(&resource))? {
+                files.insert(output, bytes);
+                found = true;
+            } else if files.contains_key(&output) || project_root.is_some_and(|root| root.join(&output).is_file()) {
                 found = true;
             } else if let Some(bytes) = super::find_local_resource(base, &resource)? {
                 files.insert(output, bytes);
@@ -174,9 +177,18 @@ pub(super) fn plan(input: &Path, app: &App) -> Result<Option<PropertyFile>> {
         .unwrap_or("config/common.yaml");
     super::safe_resource_name(resource)?;
     let project_root = super::input_project(input);
-    let source = base.join("resources").join(resource);
+    let source = base.join(super::portable::DEFAULT_DIRECTORY).join(resource);
+    let legacy = base.join("resources").join(resource);
     let maven = project_root.as_deref().unwrap_or(base).join("src/main/resources").join(resource);
-    let path = if maven.exists() || (project_root.is_some() && !source.exists()) { maven } else { source };
+    let path = if source.exists() {
+        source
+    } else if maven.exists() {
+        maven
+    } else if legacy.exists() {
+        legacy
+    } else {
+        source
+    };
     let original = match fs::read_to_string(&path) {
         Ok(content) => Some(content),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -260,7 +272,7 @@ flows:
       - logger: { message: '${http.host} ${http.path} ${secure::sf.password}' }
 "#).unwrap();
         assert_eq!(sync(&input, &app).unwrap(), Some(PathBuf::from("config/common.yaml")));
-        assert_eq!(fs::read_to_string(config.join("common.yaml")).unwrap(), "http:\n  path: ''\n");
+        assert_eq!(fs::read_to_string(base.join(".mewl/config/common.yaml")).unwrap(), "http:\n  path: ''\n");
         let mut files = super::super::Map::new();
         copy_environment_files(&app, base, None, &mut files).unwrap();
         assert_eq!(files.len(), 2);

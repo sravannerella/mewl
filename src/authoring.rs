@@ -228,12 +228,13 @@ pub(super) fn lower(component: String, mut body: Map<Value>) -> Result<Node> {
             children.push(node("core:scheduling-strategy", Map::new(), vec![node(strategy, attributes(attrs)?, Vec::new())]));
         }
     }
-    let handlers = if matches!(canonical.as_str(), "try" | "core:try") {
+    let scope = canonical.strip_prefix("core:").unwrap_or(&canonical);
+    let handlers = if matches!(scope, "try" | "error-handler") {
         if let Some(key) = body.keys().find(|key| legacy_handler_key(key)) {
             anyhow::bail!("{}", handler_key_message(key));
         }
         take::<Vec<Handler>>(&mut body, "on_error")
-            .map_err(|error| anyhow::anyhow!("Invalid Try on_error: {error}. Run `mewl syntax on_error`."))?
+            .map_err(|error| anyhow::anyhow!("Invalid {scope} on_error: {error}. Run `mewl syntax on_error`."))?
     } else {
         None
     };
@@ -272,9 +273,14 @@ pub(super) fn lower(component: String, mut body: Map<Value>) -> Result<Node> {
                 Map::from([("type".into(), handler.error_type)]), handler.steps);
             handler_node.description = handler.description;
             handler_node.documentation = handler.documentation;
+            handler_node.documentation.name = handler.display.or(handler_node.documentation.name);
             handler_node
         }).collect();
-        children.push(node("core:error-handler", Map::new(), handlers));
+        if scope == "error-handler" {
+            children.extend(handlers);
+        } else {
+            children.push(node("core:error-handler", Map::new(), handlers));
+        }
     }
     let attrs = attributes(body)?;
     Ok(node(&canonical, attrs, children))
@@ -403,28 +409,35 @@ pub(super) fn fold(value: &Node) -> Option<(&str, Map<Value>)> {
             }
         }
     }
-    if name == "try" {
-        if let Some((handler, steps)) = value.children.split_last() {
-            if handler.component == "core:error-handler" && simple(handler) && handler.attrs.is_empty() {
-                let handlers = handler.children.iter().map(|entry| {
-                    let strategy = super::HandlerStrategy::from_xml_tag(entry.component.strip_prefix("core:")?)?;
-                    if entry.attrs.len() != 1 || entry.file_name.is_some() || entry.text.is_some()
-                    {
-                        return None;
-                    }
-                    Some(Handler {
-                        strategy, error_type: entry.attrs.get("type")?.clone(),
-                        description: entry.description.clone(), documentation: entry.documentation.clone(),
-                        steps: entry.children.clone(),
-                    })
-                }).collect::<Option<Vec<_>>>()?;
-                if !steps.is_empty() {
-                    body.insert("steps".into(), to_value(steps).ok()?);
-                }
-                body.insert("on_error".into(), to_value(handlers).ok()?);
-                return Some((name, body));
+    let handler_children = if name == "error-handler" && !value.children.is_empty() {
+        Some((value.children.as_slice(), &[][..]))
+    } else if name == "try" {
+        value.children.split_last().and_then(|(handler, steps)| {
+            (handler.component == "core:error-handler" && simple(handler) && handler.attrs.is_empty())
+                .then_some((handler.children.as_slice(), steps))
+        })
+    } else {
+        None
+    };
+    if let Some((children, steps)) = handler_children {
+        let handlers = children.iter().map(|entry| {
+            let strategy = super::HandlerStrategy::from_xml_tag(entry.component.strip_prefix("core:")?)?;
+            if entry.attrs.len() != 1 || entry.file_name.is_some() || entry.text.is_some() {
+                return None;
             }
+            Some(Handler {
+                strategy, error_type: entry.attrs.get("type")?.clone(),
+                description: entry.description.clone(),
+                documentation: Documentation { name: None, id: entry.documentation.id.clone() },
+                display: entry.documentation.name.clone(),
+                steps: entry.children.clone(),
+            })
+        }).collect::<Option<Vec<_>>>()?;
+        if !steps.is_empty() {
+            body.insert("steps".into(), to_value(steps).ok()?);
         }
+        body.insert("on_error".into(), to_value(handlers).ok()?);
+        return Some((name, body));
     }
     if let [child] = value.children.as_slice() {
         for (field, property) in &spec.properties {

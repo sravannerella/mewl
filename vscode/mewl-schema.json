@@ -1,4 +1,7 @@
 {
+  "metadata": {
+    "display": { "type": "String", "description": "Label shown in Anypoint Studio and emitted as doc:name." }
+  },
   "root": {
     "format_version": { "type": "Number", "description": "Version of the Mewl document format." },
     "name": { "type": "String", "description": "Maven artifact ID and project name." },
@@ -19,6 +22,7 @@
     "components": { "type": "Array", "description": "The global configuration components to write in this file." }
   },
   "flow": {
+    "display": { "type": "String", "description": "Label shown in Anypoint Studio and emitted as doc:name." },
     "name": { "type": "String", "description": "Unique name used by flow-ref and APIKit." },
     "source": { "type": "Object", "description": "Message source that starts the flow." },
     "steps": { "type": "Array", "description": "Processors executed in order." },
@@ -27,6 +31,7 @@
     "kind": { "type": "String", "description": "A flow can have a source and error handling. A subflow contains reusable steps.", "choices": ["flow", "subflow"] }
   },
   "handler": {
+    "display": { "type": "String", "description": "Label shown in Anypoint Studio and emitted as doc:name." },
     "strategy": { "type": "String", "description": "Continue processing or propagate the error.", "choices": ["continue", "propagate"] },
     "error_type": { "type": "String", "description": "Mule error type to match. Use ANY to match all errors." },
     "steps": { "type": "Array", "description": "Processors to run when the handler matches." }
@@ -93,6 +98,11 @@
       "properties": {
         "fixed-frequency": { "type": "Object", "component": "core:fixed-frequency", "format": "scheduler", "description": "Run at a fixed interval with an optional start delay." },
         "cron": { "type": "Object", "component": "core:cron", "format": "scheduler", "description": "Run using a cron expression and optional time zone." }
+      }
+    },
+    "core:error-handler": {
+      "properties": {
+        "on_error": { "type": "Array", "description": "Ordered error handlers in this reusable global policy." }
       }
     },
     "core:try": {

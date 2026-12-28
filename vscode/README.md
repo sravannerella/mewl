@@ -13,12 +13,12 @@ Open the Command Palette and type `Mewl`. You can also type `>Mewl` in Quick Ope
 | Command | What it does |
 | --- | --- |
 | **Mewl: Initialize** | Creates a starter `.mewl` file or imports an existing Mule project. |
-| **Mewl: Install** | Installs the declared connector models. |
+| **Mewl: Install** | Saves the Mewl file, installs connector models, and updates `pom.xml` for Maven and IDE imports. |
 | **Mewl: Validate** | Checks the Mewl application and refreshes diagnostics. |
 | **Mewl: Format** | Formats the active Mewl document. |
 | **Mewl: Generate** | Generates or updates the Mule project. |
 | **Mewl: Show Nicknames** | Lists saved nicknames. Pick an entry to edit its Maven coordinate. |
-| **Mewl: Code Check** | Runs API best-practice checks using the project’s `api-checks.yaml` or a selected YAML policy. |
+| **Mewl: Code Check** | Runs API best-practice checks using the project’s `.mewl/api-checks.yaml` or a selected YAML policy. |
 | **Mewl: Uninstall** | Uninstalls the extension and asks whether to remove its managed CLI. |
 
 Press **Ctrl+Space** for suggestions. Use the book icon to search the connector model, or hover over a pinned dependency and choose **Remember By** to save a nickname.

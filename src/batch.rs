@@ -141,6 +141,7 @@ pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common:
         if let Some(api) = api {
             project::add_starter_api(&mut app, &mut files, api, None)?;
         }
+        project::apply_starter_logger(&mut app, &defaults)?;
         let filename = format!("{name}.mewl");
         let yaml = serde_yaml::to_string(&app)?.into_bytes();
         let input = directory.join(&filename);
@@ -148,6 +149,8 @@ pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common:
         let mut guides = Map::new();
         project::add_agent_guides(&directory, &filename, agents, &mut guides)?;
         if input.is_file() && fs::read(&input)? == yaml {
+            project::stage_existing_resources(&directory, &app, &mut guides)?;
+            project::add_check_policy(&directory, Some(&app), &mut guides)?;
             if !guides.is_empty() {
                 starters.push((directory, None, guides));
             }
@@ -163,6 +166,7 @@ pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common:
             directory.display()
         );
         project::add_starter_gitignore(&directory, &mut files)?;
+        project::add_check_policy(&directory, Some(&app), &mut files)?;
         files.insert(filename.clone(), yaml);
         files.extend(guides);
         starters.push((directory, Some(filename), files));

@@ -1,0 +1,34 @@
+fileName: common/error.xml
+configs:
+  - error-handler:
+      name: APIKIT_ERROR_HANDLER
+      on_error:
+        - strategy: propagate
+          error_type: APIKIT:BAD_REQUEST
+          steps:
+            - transform: { payload: dw/apikit-error.dwl, variables: { httpStatus: 400 } }
+        - strategy: propagate
+          error_type: APIKIT:NOT_FOUND
+          steps:
+            - transform: { payload: dw/apikit-error.dwl, variables: { httpStatus: 404 } }
+        - strategy: propagate
+          error_type: APIKIT:METHOD_NOT_ALLOWED
+          steps:
+            - transform: { payload: dw/apikit-error.dwl, variables: { httpStatus: 405 } }
+        - strategy: propagate
+          error_type: APIKIT:NOT_ACCEPTABLE
+          steps:
+            - transform: { payload: dw/apikit-error.dwl, variables: { httpStatus: 406 } }
+        - strategy: propagate
+          error_type: APIKIT:UNSUPPORTED_MEDIA_TYPE
+          steps:
+            - transform: { payload: dw/apikit-error.dwl, variables: { httpStatus: 415 } }
+        - strategy: propagate
+          error_type: APIKIT:NOT_IMPLEMENTED
+          steps:
+            - transform: { payload: dw/apikit-error.dwl, variables: { httpStatus: 501 } }
+        - strategy: propagate
+          error_type: ANY
+          steps:
+            - transform: { payload: dw/apikit-error.dwl, variables: { httpStatus: 500 } }
+            - logger: { level: ERROR, message: '#["END health error " ++ correlationId]' }
