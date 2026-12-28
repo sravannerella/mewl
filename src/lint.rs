@@ -822,7 +822,15 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
         let mut app: App = match serde_yaml::from_slice(&bytes) {
             Ok(app) => app,
             Err(error) => {
-                if let Ok(value) = serde_yaml::from_slice(&bytes) {
+                if let Ok(value) = serde_yaml::from_slice::<serde_yaml::Value>(&bytes) {
+                    if value.get("fileName").is_some() && value.get("name").is_none() {
+                        let mut diagnostics = vec![Diagnostic::new(
+                            "file-entry-fragment",
+                            "This is a Mewl file entry. Add it as an item under `files:` in an application, then validate that application.",
+                        ).at(Segment::Key("fileName"))];
+                        super::lint_locations::annotate(&bytes, &mut diagnostics);
+                        return Ok((diagnostics, 0));
+                    }
                     let mut diagnostics = handler_diagnostics(&value, "");
                     diagnostics.extend(config_shape::diagnostics(&value, project));
                     if !diagnostics.is_empty() {
@@ -865,7 +873,8 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
             }
         };
         let property = super::preflight::prepare_properties(input, &mut app)?;
-        let references = super::preflight::references(project, input, &app, &registry, property.as_ref())?;
+        let mut references = super::preflight::references(project, input, &app, &registry, property.as_ref())?;
+        super::preflight::prepare_apikit_error_handler(&mut app, project.filter(|_| references.is_some()), references.as_mut())?;
         let mut names = resolve_names(&mut app, &registry);
         if names.iter().any(|diagnostic| diagnostic.code == "invalid-error-handler-key") {
             if let Ok(value) = serde_yaml::from_slice(&bytes) {

@@ -57,7 +57,7 @@ fn check_configs<'a>(
         let component = entry.as_mapping().and_then(|map| map.iter().next())
             .and_then(|(name, body)| Some((name.as_str()?, body.as_mapping()?)));
         component.into_iter().flat_map(move |(name, body)| {
-            let shorthand = authoring::component(authoring::canonical(name));
+            let shorthand = authoring::definition(name);
             let model = registry.and_then(|registry| rule(registry, name).ok());
             body.iter().filter_map(move |(field, value)| {
                 let field = field.as_str()?;

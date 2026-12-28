@@ -30,4 +30,6 @@ New contracts define `ErrorEnvelope` and `ErrorDetails` once. Apply the RAML `ap
 | Unexpected error | 500 | Unexpected error |
 | `NOT_IMPLEMENTED` | 501 | Not Implemented |
 
-To reuse the handler in an existing application, add the file entry to the root `files` list and save the DataWeave script at `.mewl/dw/apikit-error.dwl`. Reference it from the entry flow and give the HTTP listener an error response that uses `#[vars.httpStatus default 500]` and `#[payload]`. Use `#[vars.outboundHeaders default {}]` for the response headers. [Global handler source](../src/templates/api/error-handler.mewl) · [Shared DataWeave](../src/templates/api/apikit-error.dwl)
+In an existing application, add `on_error_ref: APIKIT_ERROR_HANDLER` to the entry flow. When the named handler is missing, generation supplies it in `src/main/mule/common/error.xml` and packages the shared script. Keep an HTTP listener error response that uses `#[vars.httpStatus default 500]` for status, `#[payload]` for the body, and `#[vars.outboundHeaders default {}]` for headers.
+
+To customize the handler, add the example as one entry under the application's `files:` list and save the script at `.mewl/dw/apikit-error.dwl`. The source example is a file entry that belongs inside an application. [Global handler source](../src/templates/api/error-handler.mewl) · [Shared DataWeave](../src/templates/api/apikit-error.dwl)

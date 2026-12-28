@@ -1,7 +1,7 @@
 {
   "name": "mewl",
   "displayName": "Mewl",
-  "publisher": "sravan-nerella",
+  "publisher": "SravanNerella",
   "description": "Mewl language support, connector-aware editing, and YAML formatting.",
   "version": "0.22.2",
   "engines": {
@@ -111,7 +111,7 @@
     ],
     "configurationDefaults": {
       "[mewl]": {
-        "editor.defaultFormatter": "sravan-nerella.mewl"
+        "editor.defaultFormatter": "SravanNerella.mewl"
       }
     },
     "menus": {

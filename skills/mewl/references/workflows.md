@@ -2,6 +2,13 @@
 
 These examples use `order-api.mewl`. Substitute the real project file and connector names. The commands run from the Mule project root.
 
+## Choose a connector
+
+1. Inspect the application’s dependencies and run `mewl connectors <name> --json` to look for a compatible cached connector. Check its model for the specific operation and authentication options.
+2. If it is missing locally, run `mewl search <service> --json` for public Exchange assets and check the organization’s Exchange for private assets when you have access. A cache miss or public search miss does not establish that an organization’s connector is unavailable.
+3. Prefer the Exchange connector when it supports the operation. For Stripe, inspect the Stripe connector model before designing an HTTP call. Install a compatible pinned coordinate with `mewl install <group:artifact:version>` and inspect the operation with `mewl model`.
+4. Use `http:request` for an integration only when Exchange has no usable connector for the operation. If access or operation support is unknown, report what you could verify before choosing a fallback.
+
 ## Choose a connector version
 
 1. Inspect the existing `.mewl` file or POM. Keep compatible project pins unless the user asks for a different version. Run `mewl connectors <name> --json` to see exact cached coordinates before adding or changing a dependency. A saved nickname can be resolved with `mewl resolve <nickname>`. The connector inventory confirms whether its model is cached.

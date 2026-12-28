@@ -1,5 +1,7 @@
 # Write Mewl YAML
 
+Prefer a compatible Anypoint Exchange connector that supports the requested operation. Inspect existing dependencies and cached models, then search Exchange. Use `http:request` when no usable Exchange connector supports that operation.
+
 Declare connectors as a nickname, `nickname:version`, or `group:artifact:version`. Each line can use a different group ID. This shorthand uses the `mule-plugin` classifier. The mapping form supports other classifiers, types, and scopes.
 
 ```yaml

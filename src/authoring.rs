@@ -50,7 +50,7 @@ pub(super) fn canonical(name: &str) -> &str {
         .map_or(name, |(qualified, _)| qualified.as_str())
 }
 
-fn definition(name: &str) -> Option<&'static Component> {
+pub(super) fn definition(name: &str) -> Option<&'static Component> {
     let canonical = canonical(name);
     component(canonical).or_else(|| component(&format!("core:{canonical}")))
 }

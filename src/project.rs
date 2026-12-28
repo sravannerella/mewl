@@ -787,6 +787,14 @@ pub(super) fn replace_file(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+pub(super) const APIKIT_ERROR_HANDLER: &str = "APIKIT_ERROR_HANDLER";
+pub(super) const APIKIT_ERROR_SCRIPT: &str = "dw/apikit-error.dwl";
+pub(super) const APIKIT_ERROR_SCRIPT_BYTES: &[u8] = include_bytes!("templates/api/apikit-error.dwl");
+
+pub(super) fn apikit_error_handler_file() -> Result<super::FlowFile> {
+    Ok(serde_yaml::from_str(include_str!("templates/api/error-handler.mewl"))?)
+}
+
 pub(super) fn add_starter_api(app: &mut App, files: &mut Map<Vec<u8>>, api: ApiKind, title: Option<&str>) -> Result<()> {
     let api_dependency = "org.mule.modules:mule-apikit-module:1.13.8";
     let mut resolved: App = serde_yaml::from_value(serde_yaml::to_value(&*app)?)?;
@@ -836,7 +844,7 @@ pub(super) fn add_starter_api(app: &mut App, files: &mut Map<Vec<u8>>, api: ApiK
       text: '#[vars.outboundHeaders default {}]'
 "#)?;
     main.on_error.clear();
-    main.on_error_ref = Some("APIKIT_ERROR_HANDLER".into());
+    main.on_error_ref = Some(APIKIT_ERROR_HANDLER.into());
     let dispatch = main.steps.iter_mut().find(|step| step.component == "flow-ref")
         .context("Expected health flow reference in the starter")?;
     *dispatch = serde_yaml::from_str(&format!("apikit:router: {{ config-ref: {config} }}"))?;
@@ -846,8 +854,8 @@ steps:
   - flow-ref: {{ name: health-implementation }}
 "
     ))?);
-    app.files.push(serde_yaml::from_str(include_str!("templates/api/error-handler.mewl"))?);
-    files.insert(".mewl/dw/apikit-error.dwl".into(), include_bytes!("templates/api/apikit-error.dwl").to_vec());
+    app.files.push(apikit_error_handler_file()?);
+    files.insert(format!(".mewl/{APIKIT_ERROR_SCRIPT}"), APIKIT_ERROR_SCRIPT_BYTES.to_vec());
     files.insert(format!(".mewl/{spec_path}"), spec.into_bytes());
     app.api = true;
     Ok(())

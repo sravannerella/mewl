@@ -1,10 +1,16 @@
 const { isDeepStrictEqual } = require("node:util");
-const { parseDocument } = require("yaml");
+const { isMap, parseDocument } = require("yaml");
 
 function documentKind(source) {
   const text = source.replace(/^\uFEFF/, "");
   if (/^format\s*:\s*['"]?(?:mewl|rusty|mulec)-roundtrip-v1['"]?\s*(?:#.*)?$/m.test(text)) {
     return "snapshot";
+  }
+  // Bundled file entries are examples that are merged into an application's files list.
+  const root = /^['"]?fileName['"]?\s*:/m.test(text) ? parseDocument(text).contents : null;
+  if (isMap(root) && root.has("fileName") && !root.has("name") &&
+      (root.has("configs") || root.has("flows"))) {
+    return "file-entry";
   }
   return "application";
 }
