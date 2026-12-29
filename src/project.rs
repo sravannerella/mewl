@@ -1069,8 +1069,14 @@ pub(super) fn add_agent_guides(
         ("docs/munit.md", include_bytes!("../docs/munit.md")),
         ("docs/syntax.md", include_bytes!("../docs/syntax.md")),
         ("api-checks.yaml", include_bytes!("../api-checks.yaml")),
+        ("sample/governance/readiness.openapi.yaml", include_bytes!("../sample/governance/readiness.openapi.yaml")),
         ("sample/sample.mewl", include_bytes!("../sample/sample.mewl")),
         ("sample/resources/dw/health-check.dwl", include_bytes!("../sample/resources/dw/health-check.dwl")),
+        ("sample/multi-probe/health-probes.mewl", include_bytes!("../sample/multi-probe/health-probes.mewl")),
+        ("sample/multi-probe/resources/api/health-probes.raml", include_bytes!("../sample/multi-probe/resources/api/health-probes.raml")),
+        ("sample/multi-probe/resources/config/common.yaml", include_bytes!("../sample/multi-probe/resources/config/common.yaml")),
+        ("sample/multi-probe/resources/dw/health-down.dwl", include_bytes!("../sample/multi-probe/resources/dw/health-down.dwl")),
+        ("sample/multi-probe/resources/dw/probe-health.dwl", include_bytes!("../sample/multi-probe/resources/dw/probe-health.dwl")),
         ("sample/apikit/resources/api/sample.raml", include_bytes!("../sample/apikit/resources/api/sample.raml")),
     ];
     let mut skill_links = Vec::new();

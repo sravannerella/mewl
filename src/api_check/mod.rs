@@ -6,7 +6,7 @@ use serde_yaml::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Read,
+    io::{self, IsTerminal, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -423,23 +423,7 @@ pub(super) fn run(file: Option<&Path>, override_spec: Option<&Path>, json: bool)
             }))?
         );
     } else {
-        for outcome in &results {
-            let status = match outcome.status {
-                Status::Pass => "PASS",
-                Status::Fail => "FAIL",
-                Status::Skip => "SKIP",
-            };
-            println!(
-                "{status:4} {}/{} [{}] {}",
-                outcome.ruleset,
-                outcome.rule,
-                outcome.severity,
-                outcome.reason.unwrap_or(outcome.message)
-            );
-            for location in &outcome.locations {
-                println!("     {location}");
-            }
-        }
+        print_table(&results);
         let skipped = results
             .iter()
             .filter(|outcome| outcome.status == Status::Skip)
@@ -450,6 +434,37 @@ pub(super) fn run(file: Option<&Path>, override_spec: Option<&Path>, json: bool)
         );
     }
     Ok(failures != 0)
+}
+
+fn print_table(results: &[Outcome<'_>]) {
+    let color = io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none()
+        && std::env::var_os("TERM").as_deref() != Some(std::ffi::OsStr::new("dumb"));
+    let ruleset_width = results.iter().map(|row| row.ruleset.len()).max().unwrap_or(0).max(7);
+    let rule_width = results.iter().map(|row| row.rule.len()).max().unwrap_or(0).max(4);
+    println!("{:<6} | {:<ruleset_width$} | {:<rule_width$} | {:<9} | {:>8} | Details",
+        "Status", "Ruleset", "Rule", "Severity", "Findings");
+    println!("{:-<6}-+-{:-<ruleset_width$}-+-{:-<rule_width$}-+-{:-<9}-+-{:-<8}-+--------",
+        "", "", "", "", "");
+    for outcome in results {
+        let status = match (&outcome.status, color) {
+            (Status::Pass, true) => "\x1b[32mPASS\x1b[0m",
+            (Status::Fail, true) => "\x1b[31mFAIL\x1b[0m",
+            (Status::Pass, false) => "PASS",
+            (Status::Fail, false) => "FAIL",
+            (Status::Skip, _) => "SKIP",
+        };
+        let details = outcome.reason.unwrap_or(outcome.message)
+            .split_whitespace().collect::<Vec<_>>().join(" ");
+        let locations = if outcome.locations.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", outcome.locations.join(", "))
+        };
+        println!("{status}   | {:<ruleset_width$} | {:<rule_width$} | {:<9} | {:>8} | {details}{locations}",
+            outcome.ruleset, outcome.rule, outcome.severity, outcome.findings);
+    }
+    println!();
 }
 
 #[cfg(test)]

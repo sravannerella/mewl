@@ -46,6 +46,14 @@ Use `--with-api OAS` for an OpenAPI starter. In an existing Mule project, use `m
 
 For an HTTP API, follow the [APIKit contract-first workflow](api-led-architecture.md#build-an-http-api). For APIKit dispatch, read `mewl syntax apikit` and inspect the actual contract before naming or mapping implementation flows. Look under `src/main/resources/api/` or `.mewl/api/` for the RAML or OAS root. If it is supplied by Maven, resolve the specification dependency identified by the APIKit config. Use `implementation/<method>-<endpoint>-impl.xml` for endpoint implementation and `common/<connector>-common.xml` for connector-specific reuse where applicable. For related Salesforce queries, pass a trusted SOQL template through `vars.soqlQuery` to a shared `salesforce:query` flow. Qualify connector components and inspect their model before supplying connector-specific parameters.
 
+## Implement dependency readiness
+
+1. Identify the upstream APIs and systems the application needs to serve requests. Trace `GET /api/v1/health` through APIKit to the implementation flow. Replace the starter's static liveness result when any upstream dependency is required.
+2. On each health request, run one bounded, read-only operation against each required dependency using the same configuration and credentials as the business flows. Prefer a supported connector operation such as Salesforce Get Server Timestamp or a database `SELECT 1`. For an HTTP-only upstream, use its published health endpoint or a lightweight read-only GET. Apply a timeout and check the result against the upstream readiness contract.
+3. For one dependency, run the probe in a Try scope. For multiple independent dependencies, use Scatter-Gather with bounded routes. Translate connection failures, timeouts, authorization failures, and an upstream down result into a local down result. Return HTTP 200 and `status: up` only when all required probes succeed. Otherwise return HTTP 503 and `status: down`.
+4. Build the public payload from the probe results. Include `status`, a safe `message`, Mule's `correlationId`, and a `timestamp` produced with `now()`. Keep upstream error bodies and credentials out of the health response.
+5. Before declaring readiness complete, trace both the success and failure paths and run `mewl validate`. Where the requested work includes runtime verification, verify both an available and an unavailable dependency. If credentials or endpoints are missing, report which live probe remains unverified.
+
 ## Handle secrets
 
 1. Read the applicable project and user instructions for credential sources and deployment. Use only values and secret providers explicitly authorized for the environment and operation. If a credential or its approved source is unknown, continue with placeholders.
