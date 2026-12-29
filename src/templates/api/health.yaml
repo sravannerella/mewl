@@ -11,19 +11,100 @@ paths:
       description: Report whether the application and its required dependencies are ready.
       responses:
         '200':
-          description: Application is ready.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Health'
+          $ref: '#/components/responses/HealthReady'
         '503':
-          description: A required dependency is unavailable.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Health'
+          $ref: '#/components/responses/HealthUnavailable'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '406':
+          $ref: '#/components/responses/NotAcceptable'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/UnexpectedError'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
 components:
+  responses:
+    HealthReady:
+      description: Application is ready.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Health'
+    HealthUnavailable:
+      description: A required dependency is unavailable.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Health'
+    BadRequest:
+      description: Bad request.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    ResourceNotFound:
+      description: Resource not found.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    MethodNotAllowed:
+      description: Method not allowed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    NotAcceptable:
+      description: Not acceptable.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    UnsupportedMediaType:
+      description: Unsupported media type.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    UnexpectedError:
+      description: Unexpected server error.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    NotImplemented:
+      description: Not implemented.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
   schemas:
+    ErrorEnvelope:
+      type: object
+      required: [status, timestamp, correlationId, message, data]
+      properties:
+        status: { type: boolean, enum: [false] }
+        timestamp: { type: string, format: date-time }
+        correlationId: { type: string }
+        message: { type: string }
+        data:
+          $ref: '#/components/schemas/ErrorDetails'
+    ErrorDetails:
+      type: object
+      required: [errorType, errorIdentifier, errorMessage, detailedMessage, errorPayload]
+      properties:
+        errorType: { type: string, example: 'APIKIT:BAD_REQUEST' }
+        errorIdentifier: { type: string, example: BAD_REQUEST }
+        errorMessage: { type: string, nullable: true }
+        detailedMessage: { type: string, nullable: true }
+        errorPayload:
+          description: Payload carried by the Mule error message, or null when absent.
     Health:
       type: object
       required: [status, message, correlationId, timestamp]

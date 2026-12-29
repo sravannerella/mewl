@@ -1,5 +1,5 @@
 # Set a rule to false to skip it. Paths are relative to this file.
-spec: sample/apikit/resources/api/sample.raml
+spec: sample/governance/readiness.openapi.yaml
 rules:
 
   # Exchange 2.2.0

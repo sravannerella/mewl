@@ -1,10 +1,12 @@
+mod custom;
+
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Read,
+    io::{self, IsTerminal, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -20,8 +22,19 @@ const SEVERITIES: [&str; 3] = ["violation", "warning", "info"];
 #[serde(deny_unknown_fields)]
 struct Policy {
     spec: Option<PathBuf>,
+    application: Option<PathBuf>,
+    #[serde(default = "enabled_by_default")]
+    exchange: bool,
+    #[serde(default)]
+    api_rules: Vec<custom::ApiRule>,
+    #[serde(default)]
+    application_rules: Vec<custom::ApplicationRule>,
     #[serde(default)]
     rules: BTreeMap<String, BTreeMap<String, bool>>,
+}
+
+fn enabled_by_default() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -58,6 +71,8 @@ struct Outcome<'a> {
     message: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    locations: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -67,7 +82,7 @@ struct Evaluation {
 }
 
 fn enabled(policy: &Policy, ruleset: &Ruleset, rule: &str) -> bool {
-    policy
+    policy.exchange && policy
         .rules
         .get(&ruleset.id)
         .and_then(|rules| rules.get(rule))
@@ -88,7 +103,7 @@ fn validate_policy(policy: &Policy, catalog: &[Ruleset]) -> Result<()> {
             );
         }
     }
-    Ok(())
+    custom::validate(&policy.api_rules, &policy.application_rules)
 }
 
 fn filtered_profile(ruleset: &Ruleset, policy: &Policy, source: &str) -> Result<String> {
@@ -324,40 +339,76 @@ fn report<'a>(
                 findings,
                 message: &rule.description,
                 reason,
+                locations: Vec::new(),
             });
         }
     }
     Ok(outcomes)
 }
 
-pub(super) fn run(file: &Path, override_spec: Option<&Path>, json: bool) -> Result<bool> {
+pub(super) fn run(file: Option<&Path>, override_spec: Option<&Path>, json: bool) -> Result<bool> {
     let catalog: Vec<Ruleset> = serde_yaml::from_str(CATALOG)?;
+    let default = Path::new(super::project::CHECK_POLICY);
+    let file = file.unwrap_or_else(|| if default.exists() { default } else { Path::new(super::project::LEGACY_CHECK_POLICY) });
     let file = file
         .canonicalize()
         .with_context(|| format!("Cannot open policy {}", file.display()))?;
     let policy: Policy = super::load(&file)?;
     validate_policy(&policy, &catalog)?;
     let base = super::input_base(&file);
-    let spec = if let Some(spec) = override_spec {
-        spec.to_owned()
+    let project = if base.file_name().is_some_and(|name| name == super::portable::DEFAULT_DIRECTORY) {
+        super::input_base(base)
     } else {
-        base.join(
-            policy
-                .spec
-                .as_deref()
-                .context("Set spec in the check policy or pass --spec")?,
-        )
-    }
-    .canonicalize()
-    .context("Cannot open the selected API specification")?;
-    ensure!(spec.is_file(), "Select a RAML or OpenAPI file");
-    let root = if spec.starts_with(base) {
         base
-    } else {
-        super::input_base(&spec)
     };
-    let evaluated = evaluate(&spec, root, &policy, &catalog)?;
-    let results = report(&policy, &catalog, &evaluated)?;
+    let discover = || {
+        super::first_document(project).map(|file| file.map(|path| project.join(path)))
+    };
+    let spec = if policy.exchange || custom::needs_api(&policy.api_rules) || override_spec.is_some() {
+        let path = match (override_spec, policy.spec.as_ref()) {
+            (Some(spec), _) => spec.to_owned(),
+            (None, Some(spec)) => base.join(spec),
+            (None, None) => discover()?
+                .and_then(|path| super::load::<super::App>(&path).ok())
+                .and_then(|app| super::project::local_api_spec(project, &app, &super::Map::new()))
+                .map(|path| project.join(path))
+                .context("Set spec in the check policy or pass --spec to select an API specification")?,
+        };
+        let path = path.canonicalize().with_context(|| format!("Cannot open API specification {}", path.display()))?;
+        ensure!(path.is_file(), "Select a RAML or OpenAPI file");
+        Some(path)
+    } else {
+        None
+    };
+    let evaluated = if let Some(spec) = spec.as_deref() {
+        let root = if spec.starts_with(base) {
+            base
+        } else if spec.starts_with(project) {
+            project
+        } else {
+            super::input_base(spec)
+        };
+        evaluate(spec, root, &policy, &catalog)?
+    } else {
+        Evaluation::default()
+    };
+    let mut results = report(&policy, &catalog, &evaluated)?;
+    let source = if custom::needs_api(&policy.api_rules) {
+        spec.as_deref().map(fs::read_to_string).transpose()?
+    } else {
+        None
+    };
+    results.extend(custom::check_api(&policy.api_rules, source.as_deref())?);
+    let app = if custom::needs_application(&policy.application_rules) {
+        let input = match &policy.application {
+            Some(path) => base.join(path),
+            None => discover()?.context("Set application in the check policy or run mewl . first")?,
+        };
+        Some(super::load::<super::App>(&input)?)
+    } else {
+        None
+    };
+    results.extend(custom::check_application(&policy.application_rules, app.as_ref()));
     let failures = results
         .iter()
         .filter(|outcome| outcome.status == Status::Fail)
@@ -372,20 +423,7 @@ pub(super) fn run(file: &Path, override_spec: Option<&Path>, json: bool) -> Resu
             }))?
         );
     } else {
-        for outcome in &results {
-            let status = match outcome.status {
-                Status::Pass => "PASS",
-                Status::Fail => "FAIL",
-                Status::Skip => "SKIP",
-            };
-            println!(
-                "{status:4} {}/{} [{}] {}",
-                outcome.ruleset,
-                outcome.rule,
-                outcome.severity,
-                outcome.reason.unwrap_or(outcome.message)
-            );
-        }
+        print_table(&results);
         let skipped = results
             .iter()
             .filter(|outcome| outcome.status == Status::Skip)
@@ -396,6 +434,37 @@ pub(super) fn run(file: &Path, override_spec: Option<&Path>, json: bool) -> Resu
         );
     }
     Ok(failures != 0)
+}
+
+fn print_table(results: &[Outcome<'_>]) {
+    let color = io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none()
+        && std::env::var_os("TERM").as_deref() != Some(std::ffi::OsStr::new("dumb"));
+    let ruleset_width = results.iter().map(|row| row.ruleset.len()).max().unwrap_or(0).max(7);
+    let rule_width = results.iter().map(|row| row.rule.len()).max().unwrap_or(0).max(4);
+    println!("{:<6} | {:<ruleset_width$} | {:<rule_width$} | {:<9} | {:>8} | Details",
+        "Status", "Ruleset", "Rule", "Severity", "Findings");
+    println!("{:-<6}-+-{:-<ruleset_width$}-+-{:-<rule_width$}-+-{:-<9}-+-{:-<8}-+--------",
+        "", "", "", "", "");
+    for outcome in results {
+        let status = match (&outcome.status, color) {
+            (Status::Pass, true) => "\x1b[32mPASS\x1b[0m",
+            (Status::Fail, true) => "\x1b[31mFAIL\x1b[0m",
+            (Status::Pass, false) => "PASS",
+            (Status::Fail, false) => "FAIL",
+            (Status::Skip, _) => "SKIP",
+        };
+        let details = outcome.reason.unwrap_or(outcome.message)
+            .split_whitespace().collect::<Vec<_>>().join(" ");
+        let locations = if outcome.locations.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", outcome.locations.join(", "))
+        };
+        println!("{status}   | {:<ruleset_width$} | {:<rule_width$} | {:<9} | {:>8} | {details}{locations}",
+            outcome.ruleset, outcome.rule, outcome.severity, outcome.findings);
+    }
+    println!();
 }
 
 #[cfg(test)]

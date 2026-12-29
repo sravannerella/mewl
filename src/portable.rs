@@ -80,7 +80,7 @@ pub(super) fn load(
         ensure!(!fs::symlink_metadata(&root)?.is_symlink(), "Symlink refused: {}", root.display());
         for entry in fs::read_dir(&root)? {
             let entry = entry?;
-            if entry.file_name() == "cache" {
+            if !matches!(entry.file_name().to_str(), Some("src" | ".mvn" | "pom.xml" | "mule-artifact.json" | "mvnw" | "mvnw.cmd")) {
                 continue;
             }
             let kind = entry.file_type()?;

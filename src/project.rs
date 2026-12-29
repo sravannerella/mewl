@@ -1,6 +1,7 @@
 // Maven-first workflow and an intentionally separate structural round-trip DSL.
 // No network calls except the explicit Maven prepare command.
 use super::{digest, esc, load, token, App, Map, Registry, Role, CORE};
+use super::defaults::InitDefaults;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -9,6 +10,8 @@ use std::{collections::BTreeSet, fs, io::Read, path::{Component, Path, PathBuf},
 pub(super) const STARTER_RUNTIME: &str = "4.13.2";
 
 pub(super) const RECEIPT: &str = "target/mewl-models.json";
+pub(super) const CHECK_POLICY: &str = ".mewl/api-checks.yaml";
+pub(super) const LEGACY_CHECK_POLICY: &str = "api-checks.yaml";
 const LEGACY_RECEIPT: &str = "target/rusty-models.json";
 
 #[derive(Serialize, Deserialize)]
@@ -48,7 +51,7 @@ pub(super) fn prepare(project: &Path) -> Result<()> {
     let workspace = tempfile::tempdir_in(&target)?;
     super::models::resolve_dependencies(&project, workspace.path())?;
     let models = super::models::cache_dependencies(workspace.path(), None)?;
-    ensure!(file_hash(&pom)? == before, "POM changed during preparation. Run mewl prepare again.");
+    ensure!(file_hash(&pom)? == before, "POM changed during preparation. Run mewl install --project . again.");
     let mut receipt = tempfile::NamedTempFile::new_in(target)?;
     serde_json::to_writer(&mut receipt, &Receipt { pom_sha256: before, models })?;
     receipt.persist(project.join(RECEIPT))?;
@@ -63,9 +66,9 @@ pub(super) fn prepared_models(project: &Path) -> Result<Vec<super::models::Model
         } else {
             Err(error)
         }
-    }).context("Run mewl prepare for this project first")?;
+    }).context("Run mewl install --project . for this project first")?;
     let receipt: Receipt = serde_json::from_slice(&contents)?;
-    ensure!(file_hash(&project.join("pom.xml"))? == receipt.pom_sha256, "POM changed. Run mewl prepare again.");
+    ensure!(file_hash(&project.join("pom.xml"))? == receipt.pom_sha256, "POM changed. Run mewl install --project . again.");
     Ok(receipt.models)
 }
 
@@ -84,33 +87,10 @@ pub(super) fn add_project_defaults(
         let input = source.map(|project| project.join(DESCRIPTOR)).filter(|path| path.exists());
         let mut descriptor: serde_json::Value = match input {
             Some(path) => serde_json::from_slice(&fs::read(path)?)?,
-            None => {
-                let pom = roxmltree::Document::parse(std::str::from_utf8(&files["pom.xml"])?)?;
-                fn child<'a, 'input>(node: roxmltree::Node<'a, 'input>, name: &str) -> Option<roxmltree::Node<'a, 'input>> {
-                    node.children().find(|child| child.is_element() && child.tag_name().name() == name)
-                }
-                let root = pom.root_element();
-                let properties = child(root, "properties");
-                let mule_plugin = child(root, "build").and_then(|build| child(build, "plugins"))
-                    .and_then(|plugins| plugins.children().find(|plugin| {
-                        child(*plugin, "artifactId").and_then(|node| node.text()) == Some("mule-maven-plugin")
-                    }));
-                let runtime_setting = mule_plugin.and_then(|plugin| child(plugin, "configuration"))
-                    .and_then(|configuration| child(configuration, "runtimeVersion"))
-                    .and_then(|node| node.text()).map(str::trim);
-                let runtime = runtime_setting.and_then(|value| {
-                    if let Some(key) = value.strip_prefix("${").and_then(|value| value.strip_suffix('}')) {
-                        return properties.and_then(|properties| child(properties, key)).and_then(|node| node.text());
-                    }
-                    Some(value)
-                }).map(str::trim).filter(|version| {
-                    version.starts_with(|c: char| c.is_ascii_digit())
-                        && version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-                });
-                serde_json::json!({"minMuleVersion": runtime.unwrap_or("4.9.0")})
-            }
+            None => serde_json::json!({}),
         };
         let descriptor_fields = descriptor.as_object_mut().context("Expected a Mule artifact JSON object")?;
+        descriptor_fields.entry("minMuleVersion").or_insert_with(|| serde_json::json!("4.10.0"));
         descriptor_fields.entry("javaSpecificationVersions").or_insert_with(|| serde_json::json!(["17"]));
         let properties = descriptor_fields.entry("secureProperties").or_insert_with(|| serde_json::json!([])).as_array_mut()
             .context("secureProperties must be a JSON array")?;
@@ -250,20 +230,24 @@ pub(super) fn references(project: &Path, base: &Path, app: &App, registry: &Regi
 struct XmlUpdate {
     path: PathBuf,
     before: Option<String>,
-    after: String,
-    replacement: tempfile::NamedTempFile,
+    after: Option<String>,
+    replacement: Option<tempfile::NamedTempFile>,
     backup: Option<tempfile::NamedTempFile>,
 }
 
 pub(super) struct FileChange {
     pub path: PathBuf,
     pub before: Option<Vec<u8>>,
-    pub after: Vec<u8>,
+    pub after: Option<Vec<u8>>,
 }
 
 impl FileChange {
     pub(super) fn new(path: PathBuf, before: Option<Vec<u8>>, after: Vec<u8>) -> Self {
-        Self { path, before, after }
+        Self { path, before, after: Some(after) }
+    }
+
+    pub(super) fn remove(path: PathBuf, before: Vec<u8>) -> Self {
+        Self { path, before: Some(before), after: None }
     }
 }
 
@@ -307,33 +291,34 @@ pub(super) fn apply_changes(changes: Vec<FileChange>) -> Result<usize> {
         let parent = path.parent().context("XML output has no parent directory")?;
         fs::create_dir_all(parent)?;
         let permissions = metadata.map(|metadata| metadata.permissions());
-        let replacement = staged_file(parent, &bytes, permissions.clone())?;
+        let replacement = bytes.as_ref().map(|bytes| staged_file(parent, bytes, permissions.clone())).transpose()?;
         let backup = original.as_ref().map(|bytes| staged_file(parent, bytes, permissions)).transpose()?;
         updates.push(XmlUpdate {
             before: original.as_deref().map(digest),
-            after: digest(&bytes),
+            after: bytes.as_deref().map(digest),
             path,
             replacement,
             backup,
         });
     }
 
-    let mut applied: Vec<(PathBuf, String, Option<tempfile::NamedTempFile>)> = Vec::new();
+    let mut applied: Vec<(PathBuf, Option<String>, Option<tempfile::NamedTempFile>)> = Vec::new();
     for update in updates {
         let result = (|| -> Result<()> {
             let current = existing_xml_file(&update.path)?.map(|_| file_hash(&update.path)).transpose()?;
             ensure!(current == update.before, "File changed during generation: {}", update.path.display());
-            if update.before.is_some() {
-                update.replacement.persist(&update.path)?;
-            } else {
-                update.replacement.persist_noclobber(&update.path)?;
+            match update.replacement {
+                Some(file) if update.before.is_some() => { file.persist(&update.path)?; }
+                Some(file) => { file.persist_noclobber(&update.path)?; }
+                None => fs::remove_file(&update.path)?,
             }
             Ok(())
         })();
         if let Err(error) = result {
             for (path, after, backup) in applied.into_iter().rev() {
                 let rollback = (|| -> Result<()> {
-                    ensure!(existing_xml_file(&path)?.is_some() && file_hash(&path)? == after,
+                    let current = existing_xml_file(&path)?.map(|_| file_hash(&path)).transpose()?;
+                    ensure!(current == after,
                         "File changed after generation: {}", path.display());
                     if let Some(backup) = backup {
                         backup.persist(&path)?;
@@ -575,10 +560,11 @@ pub(super) fn cached_project_registry(project: &Path) -> Result<Registry> {
 }
 
 fn stage_config_file(project: Option<&Path>, files: &mut Map<Vec<u8>>, name: &str, contents: &[u8]) -> Result<()> {
-    let source = format!("resources/{name}");
+    let source = format!(".mewl/{name}");
+    let legacy = format!("resources/{name}");
     let maven = format!("src/main/resources/{name}");
     if let Some(project) = project {
-        for path in [&maven, &source] {
+        for path in [&source, &maven, &legacy] {
             match fs::symlink_metadata(output_path(project, path)?) {
                 Ok(metadata) if metadata.is_file() => return Ok(()),
                 Ok(_) => bail!("Expected a regular configuration file at {}", project.join(path).display()),
@@ -587,13 +573,12 @@ fn stage_config_file(project: Option<&Path>, files: &mut Map<Vec<u8>>, name: &st
             }
         }
     }
-    let name = if project.is_some_and(|root| root.join("pom.xml").is_file()) { maven } else { source };
-    files.entry(name).or_insert_with(|| contents.to_vec());
+    files.entry(source).or_insert_with(|| contents.to_vec());
     Ok(())
 }
 
-fn add_environment_config(app: &mut App, project: Option<&Path>, files: &mut Map<Vec<u8>>, common: &[u8]) -> Result<()> {
-    use super::properties::{ENV_FILE, ENV_SELECTOR, ENVIRONMENTS, SECURE_ARTIFACT, SECURE_ENV_FILE, SECURE_GROUP};
+fn add_environment_config(app: &mut App, project: Option<&Path>, files: &mut Map<Vec<u8>>, common: &[u8], defaults: &InitDefaults) -> Result<()> {
+    use super::properties::{ENV_FILE, ENV_SELECTOR, SECURE_ARTIFACT, SECURE_ENV_FILE, SECURE_GROUP};
 
     let regular = app.configuration_nodes().filter(|node| node.is_regular_properties())
         .filter_map(|node| node.property_file()).collect::<Vec<_>>();
@@ -619,7 +604,7 @@ fn add_environment_config(app: &mut App, project: Option<&Path>, files: &mut Map
     if common_managed {
         stage_config_file(project, files, "config/common.yaml", common)?;
     }
-    for environment in ENVIRONMENTS {
+    for environment in &defaults.environments {
         if env_managed {
             stage_config_file(project, files, &ENV_FILE.replace(ENV_SELECTOR, environment), b"{}\n")?;
         }
@@ -628,8 +613,13 @@ fn add_environment_config(app: &mut App, project: Option<&Path>, files: &mut Map
         }
     }
     let mut additions = Vec::new();
+    if add_selector {
+        let environment = serde_json::to_string(defaults.environment())?;
+        additions.push(serde_yaml::from_str(&format!(
+            "global-property: {{ name: mule.env, value: {environment} }}"
+        ))?);
+    }
     for (needed, yaml) in [
-        (add_selector, "global-property: { name: mule.env, value: dev }"),
         (add_env, "configuration-properties: { file: 'config/${mule.env}.yaml' }"),
         (add_common, "configuration-properties: { file: config/common.yaml }"),
         (add_secure, "secure-properties:config: { name: EnvironmentSecrets, file: 'config/secure-${mule.env}.yaml', key: '${mule.key}' }"),
@@ -673,7 +663,7 @@ fn config_components_mut(configs: &mut super::Configs) -> &mut Vec<super::Node> 
     }
 }
 
-pub(super) fn add_starter_config(app: &mut App, files: &mut Map<Vec<u8>>) -> Result<()> {
+pub(super) fn add_starter_config(app: &mut App, files: &mut Map<Vec<u8>>, defaults: &InitDefaults) -> Result<()> {
     let super::Configs::Grouped(configs) = &mut app.configs else {
         bail!("Expected grouped starter configuration");
     };
@@ -699,12 +689,15 @@ pub(super) fn add_starter_config(app: &mut App, files: &mut Map<Vec<u8>>) -> Res
     } else {
         "{}\n"
     };
-    add_environment_config(app, None, files, common.as_bytes())
+    add_environment_config(app, None, files, common.as_bytes(), defaults)
 }
 
-#[derive(Clone, Copy, clap::ValueEnum)]
+#[derive(Clone, Copy, Deserialize, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
 pub(super) enum ApiKind {
+    #[serde(alias = "RAML")]
     Raml,
+    #[serde(alias = "OAS")]
     Oas,
 }
 
@@ -748,24 +741,30 @@ pub(super) fn merge_dependencies(app: &mut App, dependencies: &[super::Dependenc
 
 fn edit_application(input: &Path, dependencies: &[super::DependencyReference], with_config: bool, files: &mut Map<Vec<u8>>) -> Result<Option<String>> {
     let source = fs::read_to_string(input)?;
-    let mut app: App = serde_yaml::from_str(&source).with_context(|| format!("Read {}", input.display()))?;
+    edit_application_source(input, &source, dependencies, with_config, files)
+}
+
+fn edit_application_source(input: &Path, source: &str, dependencies: &[super::DependencyReference], with_config: bool, files: &mut Map<Vec<u8>>) -> Result<Option<String>> {
+    let mut app: App = serde_yaml::from_str(source).with_context(|| format!("Read {}", input.display()))?;
     let before = serde_yaml::to_value(&app)?;
     merge_dependencies(&mut app, dependencies)?;
     if with_config {
-        add_environment_config(&mut app, Some(super::input_base(input)), files, b"{}\n")?;
+        let base = super::input_base(input);
+        let defaults = InitDefaults::load(base)?;
+        add_environment_config(&mut app, Some(base), files, b"{}\n", &defaults)?;
     }
     let after = serde_yaml::to_value(&app)?;
     if before == after {
         return Ok(None);
     }
-    let mut output = source.clone();
+    let mut output = source.to_owned();
     let fields = ["dependencies", "configs", "files"];
     for field in fields.into_iter().filter(|field| before.get(field) != after.get(field)) {
         let replacement = serde_yaml::to_string(&Map::from([(field.to_owned(), &after[field])]))?;
         output = super::properties::replace_root_field(&output, field, &replacement);
     }
     if !serde_yaml::from_str::<App>(&output).is_ok_and(|app| serde_yaml::to_value(app).is_ok_and(|value| value == after)) {
-        let mut document: serde_yaml::Value = serde_yaml::from_str(&source)?;
+        let mut document: serde_yaml::Value = serde_yaml::from_str(source)?;
         for field in fields.into_iter().filter(|field| before.get(field) != after.get(field)) {
             document[field] = after[field].clone();
         }
@@ -774,12 +773,10 @@ fn edit_application(input: &Path, dependencies: &[super::DependencyReference], w
     Ok(Some(output))
 }
 
-pub(super) fn add_dependencies(input: &Path, dependencies: &[super::DependencyReference]) -> Result<()> {
-    if let Some(output) = edit_application(input, dependencies, false, &mut Map::new())? {
-        replace_file(input, output.as_bytes())?;
-        println!("Updated dependencies in {}", input.display());
-    }
-    Ok(())
+pub(super) fn stage_dependencies(input: &Path, dependencies: &[super::DependencyReference]) -> Result<Option<FileChange>> {
+    let original = fs::read_to_string(input)?;
+    let updated = edit_application_source(input, &original, dependencies, false, &mut Map::new())?;
+    Ok(updated.map(|text| FileChange::new(input.to_owned(), Some(original.into_bytes()), text.into_bytes())))
 }
 
 pub(super) fn replace_file(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -790,7 +787,15 @@ pub(super) fn replace_file(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn add_starter_api(app: &mut App, files: &mut Map<Vec<u8>>, api: ApiKind) -> Result<()> {
+pub(super) const APIKIT_ERROR_HANDLER: &str = "APIKIT_ERROR_HANDLER";
+pub(super) const APIKIT_ERROR_SCRIPT: &str = "dw/apikit-error.dwl";
+pub(super) const APIKIT_ERROR_SCRIPT_BYTES: &[u8] = include_bytes!("templates/api/apikit-error.dwl");
+
+pub(super) fn apikit_error_handler_file() -> Result<super::FlowFile> {
+    Ok(serde_yaml::from_str(include_str!("templates/api/error-handler.mewl"))?)
+}
+
+pub(super) fn add_starter_api(app: &mut App, files: &mut Map<Vec<u8>>, api: ApiKind, title: Option<&str>) -> Result<()> {
     let api_dependency = "org.mule.modules:mule-apikit-module:1.13.8";
     let mut resolved: App = serde_yaml::from_value(serde_yaml::to_value(&*app)?)?;
     resolved.resolve_dependencies()?;
@@ -802,10 +807,11 @@ pub(super) fn add_starter_api(app: &mut App, files: &mut Map<Vec<u8>>, api: ApiK
         ApiKind::Raml => ("raml", include_str!("templates/api/health.raml")),
         ApiKind::Oas => ("yaml", include_str!("templates/api/health.yaml")),
     };
-    let spec = template.replace("__PROJECT_NAME__", name);
+    let title = serde_json::to_string(title.map(str::trim).unwrap_or(name))?;
+    let spec = template.replace("__PROJECT_NAME__", &title);
     let spec_path = format!("api/{name}.{extension}");
     let config = format!("{name}-api");
-    let target = format!(r"get:\health:{config}");
+    let target = super::apikit_lint::flow_name("get", "/health", &config);
     let super::Configs::Grouped(configs) = &mut app.configs else {
         bail!("Expected grouped starter configuration");
     };
@@ -816,7 +822,7 @@ pub(super) fn add_starter_api(app: &mut App, files: &mut Map<Vec<u8>>, api: ApiK
     let main = &mut app.files[0].flows[0];
     let source = main.source.as_mut().context("Expected starter HTTP listener")?;
     if source.attrs.get("path").is_some_and(|path| path == "${http.path}") {
-        files.insert("resources/config/common.yaml".into(), br#"http:
+        files.insert(".mewl/config/common.yaml".into(), br#"http:
   host: localhost
   port: "8081"
   path: '/api/v1/*'
@@ -825,6 +831,20 @@ pub(super) fn add_starter_api(app: &mut App, files: &mut Map<Vec<u8>>, api: ApiK
         source.attrs.insert("path".into(), "/api/v1/*".into());
     }
     source.attrs.remove("allowedMethods");
+    source.children = serde_yaml::from_str(r#"
+- http:response: { statusCode: '#[vars.httpStatus default 200]' }
+  children:
+    - http:headers: {}
+      text: '#[vars.outboundHeaders default {}]'
+- http:error-response: { statusCode: '#[vars.httpStatus default 500]' }
+  children:
+    - http:body: {}
+      text: '#[payload]'
+    - http:headers: {}
+      text: '#[vars.outboundHeaders default {}]'
+"#)?;
+    main.on_error.clear();
+    main.on_error_ref = Some(APIKIT_ERROR_HANDLER.into());
     let dispatch = main.steps.iter_mut().find(|step| step.component == "flow-ref")
         .context("Expected health flow reference in the starter")?;
     *dispatch = serde_yaml::from_str(&format!("apikit:router: {{ config-ref: {config} }}"))?;
@@ -834,7 +854,66 @@ steps:
   - flow-ref: {{ name: health-implementation }}
 "
     ))?);
-    files.insert(format!("resources/{spec_path}"), spec.into_bytes());
+    app.files.push(apikit_error_handler_file()?);
+    files.insert(format!(".mewl/{APIKIT_ERROR_SCRIPT}"), APIKIT_ERROR_SCRIPT_BYTES.to_vec());
+    files.insert(format!(".mewl/{spec_path}"), spec.into_bytes());
+    app.api = true;
+    Ok(())
+}
+
+fn replace_starter_loggers(nodes: &mut [super::Node], template: &super::Node, logger: &super::defaults::LoggerDefaults) {
+    for node in nodes {
+        if matches!(node.component.as_str(), "logger" | "core:logger") {
+            if let Some(message) = node.attrs.remove("message") {
+                let level = node.attrs.remove("level").unwrap_or_else(|| "INFO".into());
+                node.component.clone_from(&template.component);
+                node.attrs.clone_from(&template.attrs);
+                node.attrs.insert(logger.message_parameter.clone(), message);
+                if let Some(parameter) = &logger.level_parameter {
+                    node.attrs.insert(parameter.clone(), level);
+                }
+            }
+        }
+        replace_starter_loggers(&mut node.children, template, logger);
+    }
+}
+
+pub(super) fn apply_starter_logger(app: &mut App, defaults: &InitDefaults) -> Result<()> {
+    let Some(logger) = &defaults.logger else {
+        return Ok(());
+    };
+    let dependency = logger.dependency.pinned().context("Expected a pinned logger dependency")?;
+    let registry = super::models::overlay_dependencies(super::models::builtins(), std::slice::from_ref(dependency))?;
+    if registry.modules.values().any(|module| module.dependency.as_ref().is_some_and(|model| {
+        model.group == dependency.group && model.artifact == dependency.artifact && model.version == dependency.version
+    })) {
+        let rule = super::rule(&registry, &logger.component)
+            .context("Look up the operation declared by logger.dependency in mewl model")?;
+        ensure!(rule.role == Role::Processor, "{} is not a processor", logger.component);
+        for key in std::iter::once(&logger.message_parameter).chain(&logger.level_parameter) {
+            ensure!(rule.required.contains(key) || rule.optional.contains(key),
+                "{} has no logger parameter {key:?}", logger.component);
+        }
+    }
+    let template = super::authoring::lower(logger.component.clone(), logger.parameters.clone())
+        .context("Invalid logger parameters")?;
+    merge_dependencies(app, std::slice::from_ref(&logger.dependency))?;
+    for file in &mut app.files {
+        replace_starter_loggers(&mut file.configs, &template, logger);
+        for flow in &mut file.flows {
+            replace_starter_loggers(&mut flow.steps, &template, logger);
+            for handler in &mut flow.on_error {
+                replace_starter_loggers(&mut handler.steps, &template, logger);
+            }
+        }
+    }
+    if !logger.configs.is_empty() {
+        app.files.push(super::FlowFile {
+            name: "common/logger.xml".into(),
+            configs: logger.configs.clone(),
+            flows: Vec::new(),
+        });
+    }
     Ok(())
 }
 
@@ -844,39 +923,239 @@ pub(super) fn starter(name: &str) -> Result<(App, Map<Vec<u8>>)> {
     app.files[0].name = format!("{name}.xml");
     app.files[0].flows[0].name = name.into();
     let files = Map::from([(
-        "resources/dw/health-check.dwl".into(),
+        ".mewl/dw/health-check.dwl".into(),
         include_bytes!("../sample/resources/dw/health-check.dwl").to_vec(),
     )]);
     Ok((app, files))
 }
 
-pub(super) fn add_agent_guides(project: &Path, filename: &str, files: &mut Map<Vec<u8>>) -> Result<()> {
-    match fs::symlink_metadata(project.join("AGENTS.md")) {
+#[derive(clap::Args, Clone, Copy, Default)]
+pub(super) struct AgentSetup {
+    /// Install the Mewl skill for Codex and agents that read .agents/skills.
+    #[arg(long, visible_alias = "agents")]
+    codex: bool,
+    /// Install the Mewl skill for Claude Code in .claude/skills.
+    #[arg(long)]
+    claude: bool,
+}
+
+pub(super) fn local_api_spec(project: &Path, app: &App, files: &Map<Vec<u8>>) -> Option<String> {
+    let mut specs = BTreeSet::new();
+    for node in app.configuration_nodes().filter(|node| node.component == "apikit:config") {
+        let Some(resource) = node.attrs.get("api").or_else(|| node.attrs.get("raml")) else {
+            continue;
+        };
+        if resource.contains("${") || super::safe_resource_name(resource).is_err() {
+            continue;
+        }
+        let packaged = format!("src/main/resources/{resource}");
+        let candidates = [format!(".mewl/{resource}"), packaged, format!("resources/{resource}")];
+        if let Some(path) = candidates.into_iter().find(|path| files.contains_key(path) || project.join(path).is_file()) {
+            specs.insert(path);
+        }
+    }
+    if specs.len() == 1 { specs.pop_first() } else { None }
+}
+
+pub(super) fn stage_existing_resources(project: &Path, app: &App, files: &mut Map<Vec<u8>>) -> Result<()> {
+    let defaults = InitDefaults::load(project)?;
+    let mut resources: BTreeSet<String> = app.resource_names().into_iter().map(str::to_owned).collect();
+    for pattern in app.configuration_nodes().filter_map(|node| node.property_file()) {
+        if super::properties::is_environment_file(pattern) {
+            resources.extend(super::properties::environment_paths(pattern, &defaults));
+        }
+    }
+    if local_api_spec(project, app, files).is_some() {
+        for root in [project.join("resources/api"), project.join("src/main/resources/api")] {
+            let mut paths = Vec::new();
+            walk(&root, &root, &mut paths)?;
+            for path in paths {
+                resources.insert(format!("api/{}", relative(&root, &path)?));
+            }
+        }
+    }
+    for resource in resources {
+        super::safe_resource_name(&resource)?;
+        let destination = format!(".mewl/{resource}");
+        if files.contains_key(&destination) || project.join(&destination).exists() {
+            continue;
+        }
+        if let Some(bytes) = super::find_local_resource(project, &resource)? {
+            files.insert(destination, bytes);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn add_authored_api_files(base: &Path, app: &App, files: &mut Map<Vec<u8>>) -> Result<()> {
+    let root = base.join(".mewl/api");
+    if !local_api_spec(base, app, &Map::new()).is_some_and(|path| path.starts_with(".mewl/api/")) {
+        return Ok(());
+    }
+    let mut paths = Vec::new();
+    walk(&root, &root, &mut paths)?;
+    for path in paths {
+        let name = format!("src/main/resources/api/{}", relative(&root, &path)?);
+        files.insert(name, fs::read(path)?);
+    }
+    Ok(())
+}
+
+pub(super) fn add_check_policy(project: &Path, app: Option<&App>, files: &mut Map<Vec<u8>>) -> Result<()> {
+    match fs::symlink_metadata(project.join(CHECK_POLICY)) {
         Ok(_) => return Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    let mut guide = format!(
-        "# Working on this Mewl project\n\nUse the [Mewl skill](https://github.com/sravannerella/mule-rusty/tree/docs/mewl-check-practices/skills/mewl) for connector lookups and authoring. \
-         Edit `{filename}` for changes to the Mule XML files it manages. Keep external DataWeave in resource files.\n\n\
-         Run `mewl validate --json` and `mewl generate --dry-run --json` from the project root before applying changes with `mewl generate`. \
-         Review the generated diff and run the relevant Maven and MUnit tests for runtime behavior.\n\n\
-         Follow the [Mule application practices](https://github.com/sravannerella/mule-rusty/blob/docs/mewl-check-practices/docs/application-checks.md).\n"
-    );
-    if project.join("AGENT.md").is_file() {
-        guide.push_str("\nAlso follow the existing [project guidance](AGENT.md).\n");
+    let relative_spec = |spec: &str| {
+        if let Some(relative) = spec.strip_prefix(".mewl/") {
+            return relative.to_owned();
+        }
+        for prefix in ["resources/", "src/main/resources/"] {
+            if let Some(relative) = spec.strip_prefix(prefix) {
+                let authored = format!(".mewl/{relative}");
+                if files.contains_key(&authored) || project.join(&authored).is_file() {
+                    return relative.to_owned();
+                }
+            }
+        }
+        format!("../{spec}")
+    };
+    let legacy = project.join(LEGACY_CHECK_POLICY);
+    if legacy.is_file() {
+        let mut policy: serde_yaml::Value = load(&legacy)?;
+        if let Some(spec) = policy.get("spec").and_then(serde_yaml::Value::as_str) {
+            if !Path::new(spec).is_absolute() {
+                policy["spec"] = serde_yaml::Value::String(relative_spec(spec));
+            }
+        }
+        files.insert(CHECK_POLICY.into(), serde_yaml::to_string(&policy)?.into_bytes());
+        return Ok(());
     }
+    let spec = app.and_then(|app| local_api_spec(project, app, files));
+    let spec = serde_json::to_string(&spec.as_deref().map(relative_spec))?;
+    let template = include_str!("../api-checks.yaml");
+    let (comment, policy) = template.split_once("\nspec: ").context("Missing spec in the bundled check policy")?;
+    let (_, rules) = policy.split_once('\n').context("Missing rules in the bundled check policy")?;
+    let policy = format!("{comment}\nspec: {spec}\n{rules}");
+    files.insert(CHECK_POLICY.into(), policy.into_bytes());
+    Ok(())
+}
+
+pub(super) fn add_agent_guides(
+    project: &Path,
+    filename: &str,
+    agents: AgentSetup,
+    files: &mut Map<Vec<u8>>,
+) -> Result<()> {
+    // Source links point to repository docs. In an installed skill the same docs
+    // are bundled beside SKILL.md.
+    let skill = include_str!("../skills/mewl/SKILL.md").replace("](../../docs/", "](docs/");
+    let architecture = include_str!("../skills/mewl/references/api-led-architecture.md")
+        .replace("](../../../docs/", "](../docs/");
+    let skill_files: &[(&str, &[u8])] = &[
+        ("SKILL.md", skill.as_bytes()),
+        ("references/workflows.md", include_bytes!("../skills/mewl/references/workflows.md")),
+        ("references/api-led-architecture.md", architecture.as_bytes()),
+        ("docs/application-checks.md", include_bytes!("../docs/application-checks.md")),
+        ("docs/authoring.md", include_bytes!("../docs/authoring.md")),
+        ("docs/apikit-errors.md", include_bytes!("../docs/apikit-errors.md")),
+        ("src/templates/api/error-handler.mewl", include_bytes!("templates/api/error-handler.mewl")),
+        ("src/templates/api/apikit-error.dwl", include_bytes!("templates/api/apikit-error.dwl")),
+        ("docs/check-practices.md", include_bytes!("../docs/check-practices.md")),
+        ("docs/cli.md", include_bytes!("../docs/cli.md")),
+        ("docs/project-checks.md", include_bytes!("../docs/project-checks.md")),
+        ("docs/command-inventory.md", include_bytes!("../docs/command-inventory.md")),
+        ("docs/munit.md", include_bytes!("../docs/munit.md")),
+        ("docs/syntax.md", include_bytes!("../docs/syntax.md")),
+        ("api-checks.yaml", include_bytes!("../api-checks.yaml")),
+        ("sample/governance/readiness.openapi.yaml", include_bytes!("../sample/governance/readiness.openapi.yaml")),
+        ("sample/sample.mewl", include_bytes!("../sample/sample.mewl")),
+        ("sample/resources/dw/health-check.dwl", include_bytes!("../sample/resources/dw/health-check.dwl")),
+        ("sample/multi-probe/health-probes.mewl", include_bytes!("../sample/multi-probe/health-probes.mewl")),
+        ("sample/multi-probe/resources/api/health-probes.raml", include_bytes!("../sample/multi-probe/resources/api/health-probes.raml")),
+        ("sample/multi-probe/resources/config/common.yaml", include_bytes!("../sample/multi-probe/resources/config/common.yaml")),
+        ("sample/multi-probe/resources/dw/health-down.dwl", include_bytes!("../sample/multi-probe/resources/dw/health-down.dwl")),
+        ("sample/multi-probe/resources/dw/probe-health.dwl", include_bytes!("../sample/multi-probe/resources/dw/probe-health.dwl")),
+        ("sample/apikit/resources/api/sample.raml", include_bytes!("../sample/apikit/resources/api/sample.raml")),
+    ];
+    let mut skill_links = Vec::new();
+    for (enabled, location, label) in [
+        (agents.codex, ".agents/skills/mewl", "Codex and shared agents"),
+        (agents.claude, ".claude/skills/mewl", "Claude Code"),
+    ] {
+        if !enabled {
+            continue;
+        }
+        for &(relative, contents) in skill_files {
+            let name = format!("{location}/{relative}");
+            let path = output_path(project, &name)?;
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_file() => {}
+                Ok(_) => bail!("Expected a regular skill file at {}", path.display()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    files.insert(name, contents.to_vec());
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        skill_links.push(format!("[{label}]({location}/SKILL.md)"));
+    }
+    for name in ["AGENTS.md", "Agent.md", "AGENT.md"] {
+        match fs::symlink_metadata(project.join(name)) {
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let skill = if skill_links.is_empty() {
+        "Use the installed Mewl skill when available. The CLI also provides authoring guidance with mewl syntax.".into()
+    } else {
+        format!("Use the project-local Mewl skill for connector lookups and authoring. {}", skill_links.join(" · "))
+    };
+    let guide = format!(
+        "# Working on this Mewl project\n\n{skill} \
+         Edit `{filename}` for Mule changes. Keep external DataWeave in `.mewl/` and use `mewl generate` to write XML.\n\n\
+         Run `mewl validate --json` and `mewl generate --dry-run --json` from the project root before applying changes with `mewl generate`. \
+         Review the generated diff. Run Maven tests only when writing requested MUnit cases.\n\n\
+         Group related variables into one Transform Message. Use an object variable for related values read together.\n\n\
+         Run `mewl syntax application-checks` for Mule application practices and `mewl check` to check the API contract.\n"
+    );
     files.insert("AGENTS.md".into(), guide.into_bytes());
     Ok(())
 }
 
-pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool, dependencies: &[super::DependencyReference], api: Option<ApiKind>) -> Result<()> {
+pub(super) fn add_starter_gitignore(project: &Path, files: &mut Map<Vec<u8>>) -> Result<()> {
+    match fs::symlink_metadata(project.join(".gitignore")) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            files.insert(".gitignore".into(), b"/bin/\n/target/\n/.mewl/cache/\n".to_vec());
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
+pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool, dependencies: &[super::DependencyReference], api: Option<ApiKind>, agents: AgentSetup) -> Result<PathBuf> {
     let project = project.canonicalize()?;
+    let requested_name = project_name.map(starter_slug).transpose()?;
+    let check_name = |existing_name: &str| -> Result<()> {
+        if let Some(requested) = &requested_name {
+            ensure!(
+                requested == existing_name,
+                "This folder already contains Mule application {existing_name:?}. --name {requested:?} only sets the name of a new application."
+            );
+        }
+        Ok(())
+    };
     if let Some(existing) = super::first_document(&project)? {
         let path = project.join(&existing);
         let extension = existing.extension().and_then(|ext| ext.to_str());
         let mewl = extension.is_some_and(|ext| ext.eq_ignore_ascii_case("mewl"));
         if mewl || super::load::<App>(&path).is_ok() {
+            if requested_name.is_some() {
+                check_name(&super::load::<App>(&path)?.name)?;
+            }
             ensure!(api.is_none(), "--with-api requires a new starter project");
             let mut files = Map::new();
             let update = if with_config || !dependencies.is_empty() {
@@ -884,7 +1163,15 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
             } else {
                 None
             };
-            add_agent_guides(&project, existing.to_string_lossy().as_ref(), &mut files)?;
+            add_agent_guides(&project, existing.to_string_lossy().as_ref(), agents, &mut files)?;
+            let app: Option<App> = match &update {
+                Some(text) => Some(serde_yaml::from_str(text)?),
+                None => super::load(&path).ok(),
+            };
+            if let Some(app) = &app {
+                stage_existing_resources(&project, app, &mut files)?;
+            }
+            add_check_policy(&project, app.as_ref(), &mut files)?;
             write_into(&project, files)?;
             if let Some(output) = update {
                 replace_file(&path, output.as_bytes())?;
@@ -895,7 +1182,7 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
             if !mewl {
                 println!("Rename it to .mewl to enable the Mewl editor.");
             }
-            return Ok(());
+            return Ok(path);
         }
     }
 
@@ -914,38 +1201,47 @@ pub(super) fn init(project: &Path, project_name: Option<&str>, with_config: bool
         let mut app = super::import::application(&files, &registry)
             .context("Could not import this Mule project into shorthand")?;
         super::xml_name(&app.name).context("Invalid Maven artifactId for the .mewl filename")?;
+        check_name(&app.name)?;
         merge_dependencies(&mut app, dependencies)?;
         let filename = format!("{}.mewl", app.name);
         let mut output = Map::new();
         if with_config {
-            add_environment_config(&mut app, Some(&project), &mut output, b"{}\n")?;
+            let defaults = InitDefaults::load(&project)?;
+            add_environment_config(&mut app, Some(&project), &mut output, b"{}\n", &defaults)?;
         }
         output.insert(filename.clone(), serde_yaml::to_string(&app)?.into_bytes());
-        add_agent_guides(&project, &filename, &mut output)?;
+        add_agent_guides(&project, &filename, agents, &mut output)?;
+        stage_existing_resources(&project, &app, &mut output)?;
+        add_check_policy(&project, Some(&app), &mut output)?;
         write_into(&project, output)?;
         println!("Created {filename}");
-        return Ok(());
+        return Ok(project.join(filename));
     }
 
     ensure!(!project.join("pom.xml").exists(), "No Mule XML found in the existing Maven project.");
-    let slug = project_name.map(starter_slug).transpose()?
+    let slug = requested_name
         .or_else(|| project.file_name().and_then(|name| name.to_str()).and_then(|name| starter_slug(name).ok()))
         .unwrap_or_else(|| "sample".into());
     let (mut app, mut files) = starter(&slug)?;
     merge_dependencies(&mut app, dependencies)?;
+    let defaults = InitDefaults::load(&project)?;
+    app.group = defaults.group_id.clone();
     if with_config {
-        add_starter_config(&mut app, &mut files)?;
+        add_starter_config(&mut app, &mut files, &defaults)?;
     }
-    if let Some(api) = api {
-        add_starter_api(&mut app, &mut files, api)?;
+    if let Some(api) = api.or(defaults.api_format) {
+        add_starter_api(&mut app, &mut files, api, project_name)?;
     }
+    apply_starter_logger(&mut app, &defaults)?;
     let filename = format!("{}.mewl", app.name);
     files.insert(filename.clone(), serde_yaml::to_string(&app)?.into_bytes());
-    add_agent_guides(&project, &filename, &mut files)?;
+    add_agent_guides(&project, &filename, agents, &mut files)?;
+    add_starter_gitignore(&project, &mut files)?;
+    add_check_policy(&project, Some(&app), &mut files)?;
     write_into(&project, files)?;
     println!("Created {filename}");
     println!("Run mewl generate {filename} to create the Mule project.");
-    Ok(())
+    Ok(project.join(filename))
 }
 
 pub(super) fn snapshot_files(manifest: Manifest, base: &Path, output: &Path) -> Result<Map<Vec<u8>>> {
@@ -958,6 +1254,13 @@ pub(super) fn snapshot_files(manifest: Manifest, base: &Path, output: &Path) -> 
     }
     add_project_defaults(None, output, &mut files)?;
     Ok(files)
+}
+
+pub(super) fn resolve_install_pom(project: &Path, pom: &str) -> Result<Vec<u8>> {
+    let workspace = tempfile::tempdir()?;
+    super::models::resolve_dependencies_with_pom(project, workspace.path(), Some(pom))?;
+    let models = super::models::cache_dependencies(workspace.path(), None)?;
+    Ok(serde_json::to_vec(&Receipt { pom_sha256: digest(pom.as_bytes()), models })?)
 }
 
 pub(super) fn resolve_pom(pom: &[u8], assets: &Map<Vec<u8>>) -> Result<(Registry, Vec<u8>)> {
@@ -1007,6 +1310,12 @@ pub(super) fn merge_pom_dependencies(source: &str, declared: &[super::DeclaredDe
                 if source[range.clone()] != tag {
                     edits.push((range, tag));
                 }
+            } else if let Some(artifact) = child(existing, "artifactId") {
+                let indent = source[..artifact.start].rsplit_once('\n')
+                    .map(|(_, prefix)| prefix)
+                    .filter(|prefix| prefix.trim().is_empty());
+                let separator = indent.map(|indent| format!("\n{indent}")).unwrap_or_default();
+                edits.push((artifact.end..artifact.end, format!("{separator}<version>{version}</version>")));
             }
         } else {
             use std::fmt::Write;

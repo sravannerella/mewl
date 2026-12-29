@@ -40,7 +40,9 @@ pub(super) fn finish(changes: Vec<project::FileChange>, options: Options) -> Res
     let summary = changes
         .iter()
         .map(|change| Change {
-            action: if change.before.is_some() {
+            action: if change.after.is_none() {
+                "remove"
+            } else if change.before.is_some() {
                 "update"
             } else {
                 "create"
@@ -98,6 +100,45 @@ pub(super) fn references(
     Ok(Some(refs))
 }
 
+fn has_apikit_error_handler(app: &App) -> bool {
+    app.configuration_nodes().any(|node| {
+        matches!(node.component.as_str(), "error-handler" | "core:error-handler")
+            && node.attrs.get("name").is_some_and(|name| name == project::APIKIT_ERROR_HANDLER)
+    })
+}
+
+pub(super) fn prepare_apikit_error_handler(
+    app: &mut App,
+    existing: Option<&Path>,
+    mut references: Option<&mut project::References>,
+) -> Result<()> {
+    let name = project::APIKIT_ERROR_HANDLER;
+    let needs_handler = app.flow_files().flat_map(|(_, flows)| flows).any(|flow| {
+        flow.on_error_ref.as_deref() == Some(name)
+    });
+    if needs_handler && !has_apikit_error_handler(app)
+        && references.as_ref().is_none_or(|refs| !refs.configs.contains_key(name))
+    {
+        let handler = project::apikit_error_handler_file()?;
+        if let Some(file) = app.files.iter_mut().find(|file| file.name == handler.name) {
+            file.configs.extend(handler.configs);
+        } else {
+            ensure!(
+                !existing.is_some_and(|root| root.join("src/main/mule").join(&handler.name).exists()),
+                "Cannot add {name} because {} is already in use. Import that file or define the handler in the Mewl source.",
+                handler.name
+            );
+            app.files.push(handler);
+        }
+    }
+    if has_apikit_error_handler(app) {
+        if let Some(refs) = references.as_mut() {
+            refs.resources.insert(project::APIKIT_ERROR_SCRIPT.into());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn compile(
     input: &Path,
     app: &App,
@@ -119,14 +160,24 @@ pub(super) fn compile(
             .and_then(|file| file.updated.as_ref())
         {
             files.insert(name, bytes.clone());
+        } else if let Some(bytes) = super::read_resource(&base.join(super::portable::DEFAULT_DIRECTORY), Path::new(resource))? {
+            files.insert(name, bytes);
         } else if !files.contains_key(&name)
             && !existing.is_some_and(|root| root.join(&name).is_file())
         {
-            files.insert(name, super::local_resource(base, resource)?);
+            let bytes = match super::find_local_resource(base, resource)? {
+                Some(bytes) => bytes,
+                None if resource == project::APIKIT_ERROR_SCRIPT && has_apikit_error_handler(app) => {
+                    project::APIKIT_ERROR_SCRIPT_BYTES.to_vec()
+                }
+                None => anyhow::bail!("Resource {resource} was not found in .mewl/ or the Maven project's src/main/resources/"),
+            };
+            files.insert(name, bytes);
         }
     }
+    project::add_authored_api_files(base, app, &mut files)?;
     properties::copy_environment_files(app, base, existing, &mut files)?;
-    super::render_application(app, registry, files)
+    super::render_application(app, registry, files, true)
 }
 
 pub(super) fn check(
@@ -136,7 +187,8 @@ pub(super) fn check(
     existing: Option<&Path>,
     property: Option<&properties::PropertyFile>,
 ) -> Result<Map<Vec<u8>>> {
-    let refs = references(existing, input, app, registry, property)?;
+    let mut refs = references(existing, input, app, registry, property)?;
+    prepare_apikit_error_handler(app, existing, refs.as_mut())?;
     lint::check_at(input, app, registry, refs.as_ref())?;
     compile(input, app, registry, existing, property)
 }
@@ -183,6 +235,7 @@ fn add_xml_receipt(
 }
 
 pub(super) fn application_changes(
+    source: &Path,
     output: &Path,
     files: Map<Vec<u8>>,
     property: Option<properties::PropertyFile>,
@@ -201,7 +254,10 @@ pub(super) fn application_changes(
         .filter(|file| file.updated.is_some())
         .map(|file| output.join("src/main/resources").join(&file.resource));
     for (name, bytes) in files {
-        let replace = (existing && (project::mule_xml(&name) || name == "pom.xml"))
+        let authored = name.strip_prefix("src/main/resources/").is_some_and(|resource| {
+            source.join(super::portable::DEFAULT_DIRECTORY).join(resource).is_file()
+        });
+        let replace = authored || (existing && (project::mule_xml(&name) || name == "pom.xml"))
             || property_path
                 .as_ref()
                 .is_some_and(|path| path == &output.join(&name));

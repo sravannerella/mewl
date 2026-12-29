@@ -41,7 +41,7 @@ fn rejects_doctype_and_path_escape(){
 fn init_writes_one_short_guide_and_preserves_existing_instructions() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    init(root, Some("orders"), false, &[], None).unwrap();
+    init(root, Some("orders"), false, &[], None, AgentSetup::default()).unwrap();
     let path = root.join("AGENTS.md");
     let guide = fs::read_to_string(&path).unwrap();
     assert!(guide.contains("orders.mewl"));
@@ -51,7 +51,7 @@ fn init_writes_one_short_guide_and_preserves_existing_instructions() {
     assert!(!root.join("AGENT.md").exists());
     fs::write(&path, "Project-specific instructions").unwrap();
     fs::write(root.join("AGENT.md"), "Legacy project instructions").unwrap();
-    init(root, Some("orders"), false, &[], None).unwrap();
+    init(root, Some("orders"), false, &[], None, AgentSetup::default()).unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), "Project-specific instructions");
     assert_eq!(fs::read_to_string(root.join("AGENT.md")).unwrap(), "Legacy project instructions");
 }
@@ -68,9 +68,9 @@ fn init_adds_dependencies_and_environment_files_to_an_existing_project() {
     fs::write(root.join("pom.xml"), "<project/>").unwrap();
     let dependencies = dependency_arguments(["com.mulesoft.modules:mule-secure-configuration-property-module:1.3.1"]).unwrap();
 
-    init(root, None, true, &dependencies, None).unwrap();
+    init(root, None, true, &dependencies, None, AgentSetup::default()).unwrap();
     let first = fs::read_to_string(root.join("orders.mewl")).unwrap();
-    init(root, None, true, &dependencies, None).unwrap();
+    init(root, None, true, &dependencies, None, AgentSetup::default()).unwrap();
     assert_eq!(fs::read_to_string(root.join("orders.mewl")).unwrap(), first);
     assert!(first.contains("# Maintain this comment"));
     let app: App = serde_yaml::from_str(&first).unwrap();
@@ -78,7 +78,7 @@ fn init_adds_dependencies_and_environment_files_to_an_existing_project() {
     assert!(app.configs.is_empty());
     assert_eq!(app.files[0].configs.len(), 5);
     for name in ["common.yaml", "dev.yaml", "qa.yaml", "prod.yaml", "secure-dev.yaml", "secure-qa.yaml", "secure-prod.yaml"] {
-        assert!(config.join(name).is_file(), "{name}");
+        assert!(root.join(".mewl/config").join(name).is_file(), "{name}");
     }
     assert_eq!(fs::read_to_string(config.join("qa.yaml")).unwrap(), "http:\n  host: qa.example.com\n");
     assert_eq!(fs::read_to_string(root.join("pom.xml")).unwrap(), "<project/>");
@@ -91,16 +91,16 @@ fn api_starters_keep_health_path_logs_and_contract_in_sync() {
         for config in [false, true] {
             let (mut app, mut files) = starter("orders").unwrap();
             if config {
-                add_starter_config(&mut app, &mut files).unwrap();
+                add_starter_config(&mut app, &mut files, &InitDefaults::default()).unwrap();
             }
-            add_starter_api(&mut app, &mut files, kind).unwrap();
+            add_starter_api(&mut app, &mut files, kind, None).unwrap();
             let main = &app.files[0].flows[0];
             let source = main.source.as_ref().unwrap();
             assert_eq!(source.component, "http:listener");
             if config {
                 assert_eq!(source.attrs["path"], "${http.path}");
                 let common: serde_yaml::Value =
-                    serde_yaml::from_slice(&files["resources/config/common.yaml"]).unwrap();
+                    serde_yaml::from_slice(&files[".mewl/config/common.yaml"]).unwrap();
                 assert_eq!(common["http"]["path"].as_str(), Some("/api/v1/*"));
             } else {
                 assert_eq!(source.attrs["path"], "/api/v1/*");
@@ -108,7 +108,18 @@ fn api_starters_keep_health_path_logs_and_contract_in_sync() {
             assert!(main.steps[0].attrs["message"].contains("START"));
             assert_eq!(main.steps[1].component, "apikit:router");
             assert!(main.steps[2].attrs["message"].contains("END"));
-            assert!(main.on_error[0].steps[0].attrs["message"].contains("END"));
+            assert!(main.on_error.is_empty());
+            assert_eq!(main.on_error_ref.as_deref(), Some("APIKIT_ERROR_HANDLER"));
+            let handler = &app.files[2];
+            assert_eq!(handler.name, "common/error.xml");
+            let branches = &handler.configs[0].children;
+            assert_eq!(branches.len(), 7);
+            assert_eq!(branches[0].attrs["type"], "APIKIT:BAD_REQUEST");
+            assert_eq!(branches[5].attrs["type"], "APIKIT:NOT_IMPLEMENTED");
+            assert_eq!(branches[6].attrs["type"], "ANY");
+            assert_eq!(branches[6].children[0].component, "ee:transform");
+            assert!(branches[6].children[1].attrs["message"].contains("END"));
+            assert!(files.contains_key(".mewl/dw/apikit-error.dwl"));
             assert_eq!(app.files[0].flows[1].name, r"get:\health:orders-api");
             assert_eq!(app.files[1].name, "implementation/get-health-impl.xml");
             assert_eq!(
@@ -117,12 +128,13 @@ fn api_starters_keep_health_path_logs_and_contract_in_sync() {
             );
 
             let spec: serde_yaml::Value =
-                serde_yaml::from_slice(&files[&format!("resources/api/orders.{extension}")])
+                serde_yaml::from_slice(&files[&format!(".mewl/api/orders.{extension}")])
                     .unwrap();
             let (base, responses, health) = if extension == "raml" {
+                let trait_name = spec["/health"]["get"]["is"][0].as_str().unwrap();
                 (
                     &spec["baseUri"],
-                    &spec["/health"]["get"]["responses"],
+                    &spec["traits"][trait_name]["responses"],
                     &spec["types"]["Health"],
                 )
             } else {
@@ -140,6 +152,14 @@ fn api_starters_keep_health_path_logs_and_contract_in_sync() {
                     code.to_string().into()
                 };
                 assert!(responses.as_mapping().unwrap().contains_key(key));
+                if extension != "raml" {
+                    let reference = responses[code.to_string()]["$ref"].as_str().unwrap();
+                    let name = reference.strip_prefix("#/components/responses/").unwrap();
+                    assert_eq!(
+                        spec["components"]["responses"][name]["content"]["application/json"]["schema"]["$ref"],
+                        "#/components/schemas/Health"
+                    );
+                }
             }
             for key in ["status", "message", "correlationId", "timestamp"] {
                 assert!(
@@ -199,8 +219,7 @@ fn multi_probe_sample_uses_bounded_read_only_routes_with_fallback() {
         .find(|child| child.component == "ee:variables")
         .unwrap()
         .children[0];
-    assert_eq!(status.attrs["resource"], "dw/health-down-status.dwl");
-    assert!(include_str!("../../sample/multi-probe/resources/dw/health-down-status.dwl").trim_end().ends_with("503"));
+    assert!(status.text.as_deref().unwrap().trim_end().ends_with("503"));
     for script in [
         include_str!("../../sample/resources/dw/health-check.dwl"),
         include_str!("../../sample/apikit/resources/dw/health-check.dwl"),

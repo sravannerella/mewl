@@ -103,6 +103,11 @@ function modelPanelScript() {
     status.textContent = "Refreshing model…";
     vscode.postMessage({ type: "refresh" });
   });
+  document.getElementById("model-home")?.addEventListener("click", () => {
+    search.value = "";
+    filter();
+    vscode.postMessage({ type: "home" });
+  });
   document.getElementById("model-nicknames").addEventListener("click", () => {
     vscode.postMessage({ type: "nicknames" });
   });
@@ -115,7 +120,7 @@ function modelPanelScript() {
   filter();
 }
 
-function document(title, content) {
+function document(title, content, showHome = false) {
   const nonce = randomBytes(18).toString("base64");
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -157,6 +162,7 @@ function document(title, content) {
   dd { margin-left: 0; }
 </style></head><body><main>
 <div class="toolbar">
+  ${showHome ? '<button type="button" id="model-home">Home</button>' : ""}
   <label><input type="search" id="model-search" aria-label="Search model docs" placeholder="Search components or parameters"></label>
   <button type="button" id="model-refresh">Refresh model</button>
   <button type="button" id="model-nicknames">Connector nicknames</button>
@@ -171,7 +177,7 @@ function coordinate(module) {
   return dependency ? code([dependency.group, dependency.artifact, dependency.version].join(":")) : "";
 }
 
-function renderModel(project, model, selected) {
+function renderModel(project, model, selected, nicknames = []) {
   if (selected) {
     const { component, rule } = selected;
     const module = model.modules[component.split(":")[0]];
@@ -185,7 +191,7 @@ function renderModel(project, model, selected) {
       <article data-model-entry="${escape(component)}">
         ${componentDetails(component, rule)}
         ${metadata ? `<details><summary>XML reference</summary><dl>${metadata}</dl></details>` : ""}
-      </article>`);
+      </article>`, true);
   }
   const modules = Object.entries(model.modules);
   const navigation = modules.map(([prefix], index) => `<a href="#connector-${index}">${escape(prefix)}</a>`).join("");
@@ -200,7 +206,17 @@ function renderModel(project, model, selected) {
       ${origin ? `<p class="coordinate">${origin}</p>` : ""}${components}</section>`;
   }).join("");
   return document(`${project} connector model`, `<h1>Connector model</h1><p>${escape(project)}</p>
-    <nav aria-label="Connectors">${navigation}</nav>${sections}`);
+    <nav aria-label="Connectors">${navigation}</nav>
+    <section><h2>Connector nicknames</h2>${nicknameList(nicknames)}</section>${sections}`);
+}
+
+function nicknameList(nicknames) {
+  if (!nicknames?.length) {
+    return `<p>${nicknames ? "No saved nicknames." : "Couldn’t load nicknames."}</p>`;
+  }
+  const rows = nicknames.map(({ label, description }) =>
+    `<tr><th scope="row">${code(label)}</th><td>${code(description)}</td></tr>`).join("");
+  return `<table aria-label="Connector nicknames"><thead><tr><th>Nickname</th><th>Maven coordinate</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
 module.exports = { renderModel };

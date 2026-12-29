@@ -118,10 +118,43 @@ fn descendants(nodes: &[Node]) -> impl Iterator<Item = &Node> {
     })
 }
 
+fn encode_resource(path: &str) -> String {
+    path.replace('/', "\\").replace('{', "(").replace('}', ")")
+}
+
+pub(super) fn flow_name(action: &str, path: &str, config: &str) -> String {
+    format!("{action}:{}:{config}", encode_resource(path))
+}
+
+// Limit rewrites to native APIKit routes owned by a config in the application.
+pub(super) fn renamed_flows(app: &App) -> Result<super::Map<String>> {
+    let configs: BTreeSet<_> = app.configuration_nodes()
+        .filter(|node| node.component == "apikit:config")
+        .filter_map(|node| node.attrs.get("name"))
+        .collect();
+    let mut renamed = super::Map::new();
+    let mut names = BTreeSet::new();
+    for (_, flows) in app.flow_files() {
+        for flow in flows {
+            let mut name = flow.name.clone();
+            if configs.iter().any(|config| native_route(&name, config).is_some()) {
+                let (method, tail) = name.split_once(':').context("Invalid native APIKit flow name")?;
+                let (path, suffix) = tail.split_once(':').context("Missing APIKit config in flow name")?;
+                name = format!("{method}:{}:{suffix}", encode_resource(path));
+            }
+            anyhow::ensure!(names.insert(name.clone()), "Duplicate flow name after APIKit route encoding: {name}");
+            if flow.name != name {
+                renamed.insert(flow.name.clone(), name);
+            }
+        }
+    }
+    Ok(renamed)
+}
+
 fn native_route(name: &str, config: &str) -> Option<(String, String)> {
     let exact = name.strip_suffix(config)?.strip_suffix(':')?;
     let (action, resource) = exact.split_once(':')?;
-    let resource = resource.split(':').next()?.replace('\\', "/");
+    let resource = resource.split(':').next()?.replace('\\', "/").replace('(', "{").replace(')', "}");
     (METHODS.contains(&action) && resource.starts_with('/')).then(|| (action.into(), resource))
 }
 
@@ -236,6 +269,164 @@ fn routers<'a>(flow: &'a Flow, app: &'a App) -> BTreeSet<&'a str> {
     configs
 }
 
+fn has_local_contract(input: &Path, app: &App) -> Result<bool> {
+    fn is_contract(bytes: &[u8]) -> bool {
+        contract(bytes).is_ok_and(|spec| spec.is_some())
+    }
+
+    let base = super::input_base(input);
+    let mut roots = vec![
+        base.join(".mewl/api"),
+        base.join("resources/api"),
+        base.join("src/main/resources/api"),
+    ];
+    if let Some(project) = super::input_project(input) {
+        let directory = project.join("src/main/resources/api");
+        if !roots.contains(&directory) {
+            roots.push(directory);
+        }
+    }
+    for root in roots {
+        let mut paths = Vec::new();
+        super::project::walk(&root, &root, &mut paths)?;
+        for path in paths {
+            if path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "raml" | "yaml" | "yml" | "json"
+                    )
+                })
+                && fs::metadata(&path)?.len() <= 4 * 1024 * 1024
+                && is_contract(&fs::read(path)?)
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(app
+        .assets(base)?
+        .into_iter()
+        .any(|(path, bytes)| path.starts_with("src/main/resources/api/") && is_contract(&bytes)))
+}
+
+fn listener_properties(input: &Path, app: &App) -> Result<Vec<Value>> {
+    let base = super::input_base(input);
+    let defaults = super::defaults::InitDefaults::load(base)?;
+    let mut values = Vec::new();
+    for pattern in app
+        .configuration_nodes()
+        .filter(|node| node.is_regular_properties())
+        .filter_map(|node| node.property_file())
+    {
+        let paths = if super::properties::is_environment_file(pattern) {
+            super::properties::environment_paths(pattern, &defaults).collect::<Vec<_>>()
+        } else if pattern.contains("${") || pattern.starts_with("#[") {
+            continue;
+        } else {
+            vec![pattern.to_owned()]
+        };
+        for path in paths
+            .into_iter()
+            .filter(|path| path.ends_with(".yaml") || path.ends_with(".yml"))
+        {
+            if let Some(bytes) = super::find_local_resource(base, &path)? {
+                if let Ok(value) = serde_yaml::from_slice(&bytes) {
+                    values.push(value);
+                }
+            }
+        }
+    }
+    Ok(values)
+}
+
+fn listener_path<'a>(node: &'a Node, properties: &'a [Value]) -> Option<&'a str> {
+    let path = node.attrs.get("path")?;
+    let Some(key) = path
+        .strip_prefix("${")
+        .and_then(|path| path.strip_suffix('}'))
+    else {
+        return Some(path);
+    };
+    let mut values = properties.iter().filter_map(|value| {
+        value
+            .get(key)
+            .or_else(|| {
+                key.split('.')
+                    .try_fold(value, |value, part| value.get(part))
+            })
+            .and_then(Value::as_str)
+    });
+    let first = values.next();
+    Some(
+        first
+            .filter(|first| values.all(|value| value == *first))
+            .unwrap_or(path),
+    )
+}
+
+fn overlaps(left: &Node, right: &Node, api_listener: bool, properties: &[Value]) -> bool {
+    let (Some(left_path), Some(right_path)) = (
+        listener_path(left, properties),
+        listener_path(right, properties),
+    ) else {
+        return false;
+    };
+    let shared_path = left_path == right_path
+        || api_listener
+            && left_path
+                .strip_suffix('*')
+                .is_some_and(|prefix| right_path.starts_with(prefix));
+    if !shared_path {
+        return false;
+    }
+    let (Some(left_methods), Some(right_methods)) = (
+        left.attrs.get("allowedMethods"),
+        right.attrs.get("allowedMethods"),
+    ) else {
+        return true;
+    };
+    left_methods.split(',').any(|method| {
+        right_methods
+            .split(',')
+            .any(|other| method.trim().eq_ignore_ascii_case(other.trim()))
+    })
+}
+
+fn same_listener_config(left: &Node, right: &Node, app: &App) -> bool {
+    let left_config = left.attrs.get("config-ref");
+    let right_config = right.attrs.get("config-ref");
+    if left_config == right_config {
+        return true;
+    }
+    let connection = |name: &str| {
+        let config = app.configuration_nodes().find(|node| {
+            node.component == "http:listener-config"
+                && node.attrs.get("name").is_some_and(|value| value == name)
+        })?;
+        let connection = config
+            .children
+            .iter()
+            .find(|node| node.component == "http:listener-connection")?;
+        Some((
+            connection
+                .attrs
+                .get("host")
+                .map_or("0.0.0.0", String::as_str),
+            connection.attrs.get("port")?.as_str(),
+            connection
+                .attrs
+                .get("protocol")
+                .map_or("HTTP", String::as_str),
+            config.attrs.get("basePath").map_or("", String::as_str),
+        ))
+    };
+    let left_binding = left_config.and_then(|name| connection(name));
+    left_binding.is_some() && left_binding == right_config.and_then(|name| connection(name))
+}
+
 pub(super) fn check(
     input: &Path,
     app: &App,
@@ -265,10 +456,80 @@ pub(super) fn check(
         })
         .collect::<Vec<_>>();
     let mut diagnostics = Vec::new();
-    for config in app
+    let configs = app
         .configuration_nodes()
         .filter(|node| node.component == "apikit:config")
+        .collect::<Vec<_>>();
+    let external_config =
+        existing.is_some_and(|refs| refs.configs.values().any(|kind| kind == "apikit:config"));
+    let declares_api = app.api
+        || !configs.is_empty()
+        || !external_config && !listeners.is_empty() && has_local_contract(input, app)?;
+    let has_router = listeners.iter().any(|entry| !entry.3.is_empty());
+    if declares_api
+        && !has_router
+        && (app.api || !listeners.is_empty() || existing.is_none_or(|refs| refs.flows.is_empty()))
     {
+        let missing = Diagnostic::new(
+            "apikit-router-required",
+            "An HTTP API needs an HTTP listener flow that reaches an apikit:router. Route contract operations through that entry flow.",
+        );
+        diagnostics.push(if let Some((file, index, _, _)) = listeners.first() {
+            location(missing, *file, *index, "steps")
+        } else {
+            missing.at(Key(if app.api { "api" } else { "files" }))
+        });
+    }
+    if declares_api && configs.is_empty() && !external_config {
+        diagnostics.push(
+            Diagnostic::new(
+                "apikit-config-required",
+                "An HTTP API needs a named apikit:config pointing to its RAML or OpenAPI contract.",
+            )
+            .at(Key("configs")),
+        );
+    }
+    let properties = if listeners.iter().any(|entry| {
+        entry
+            .2
+            .attrs
+            .get("path")
+            .is_some_and(|path| path.starts_with("${"))
+    }) {
+        listener_properties(input, app)?
+    } else {
+        Vec::new()
+    };
+    for (index, (file, flow, source, routes)) in listeners.iter().enumerate() {
+        for (other_file, other_flow, other, other_routes) in &listeners[..index] {
+            let (file, flow, source, other) = if routes.is_empty() && !other_routes.is_empty() {
+                (*file, *flow, *other, *source)
+            } else if !routes.is_empty() && other_routes.is_empty() {
+                (*other_file, *other_flow, *source, *other)
+            } else {
+                (*file, *flow, *source, *other)
+            };
+            if !routes.is_disjoint(other_routes) {
+                diagnostics.push(location(Diagnostic::new(
+                    "apikit-duplicate-listener",
+                    "More than one HTTP listener dispatches to the same APIKit configuration. Keep one listener for this API and use APIKit dispatch flows for its operations.",
+                ), file, flow, "source"));
+            } else if same_listener_config(source, other, app)
+                && overlaps(
+                    source,
+                    other,
+                    routes.is_empty() != other_routes.is_empty(),
+                    &properties,
+                )
+            {
+                diagnostics.push(location(Diagnostic::new(
+                    "http-listener-overlap",
+                    "This HTTP listener overlaps another listener on the same binding. Route API operations through the APIKit entry flow or give intentionally separate endpoints distinct paths or methods.",
+                ), file, flow, "source"));
+            }
+        }
+    }
+    for config in configs {
         let Some(name) = config.attrs.get("name") else {
             continue;
         };
@@ -277,6 +538,12 @@ pub(super) fn check(
             .filter(|entry| entry.3.contains(name.as_str()))
             .collect();
         if listeners.is_empty() {
+            if has_router && existing.is_none_or(|refs| refs.flows.is_empty()) {
+                diagnostics.push(Diagnostic::new(
+                    "apikit-config-unrouted",
+                    format!("APIKit configuration {name:?} has no reachable router from an HTTP listener."),
+                ).at(Key("configs")));
+            }
             continue;
         }
         let Some(spec) = config.attrs.get("api").or_else(|| config.attrs.get("raml")) else {
@@ -346,7 +613,7 @@ pub(super) fn check(
             }
         }
         for (action, path) in contract.operations.difference(&implemented) {
-            let expected = format!("{action}:{}:{name}", path.replace('/', "\\"));
+            let expected = flow_name(action, path, name);
             diagnostics.push(location(Diagnostic::new("apikit-missing-route", format!(
                 "`{spec}` declares {} {path}. Add a flow named `{expected}` or an explicit APIKit mapping.", action.to_uppercase()
             )), first.0, first.1, "steps"));
@@ -354,9 +621,7 @@ pub(super) fn check(
         for (file, index, source, _) in listeners {
             if let (Some(base), Some(path)) = (
                 &contract.base,
-                source
-                    .attrs
-                    .get("path")
+                listener_path(source, &properties)
                     .filter(|path| !path.contains(['$', '#', '{']))
                     .and_then(|path| path.strip_suffix("/*")),
             ) {

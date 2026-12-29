@@ -144,6 +144,8 @@ def catalog(schema, prefix, external=None, external_substitutions=None):
 
     def role(name):
         groups=ancestors[name]
+        if prefix == 'core' and name == 'error-handler':
+            return 'config'
         if 'abstract-message-source' in groups:
             return 'source'
         if 'abstract-shared-extension' in groups or (prefix == 'ee' and 'abstract-caching-strategy' in groups):

@@ -81,7 +81,7 @@ files:
                     - transform:
                         payload: dw/health-down.dwl
                         variables:
-                          httpStatus: dw/health-down-status.dwl
+                          httpStatus: 503
   - fileName: common/http-common.xml
     flows:
       - name: probe-system-a

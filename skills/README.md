@@ -2,24 +2,40 @@
 
 The `mewl` skill teaches coding agents to author, validate, and generate Mule applications with the Mewl CLI. The package is [`mewl/`](mewl/SKILL.md). Install the Mewl CLI separately and make sure `mewl --version` works in the agent’s terminal. See the [Mewl installation guide](../README.md#standalone-cli).
 
-## Add it to a project
+## Set up a project
 
-Copy the entire `skills/mewl` directory, including `references/`, to the appropriate location in the Mule project. Use one location per agent to avoid duplicate entries.
+Run one of these commands from your Mule project.
+
+```sh
+mewl . --codex   # .agents/skills/mewl/
+mewl . --claude  # .claude/skills/mewl/
+```
+
+`--codex` and its alias `--agents` create a project-local `AGENTS.md` that points to the skill when there is no existing agent guide. The flags can be combined, work with batch initialization, and preserve existing guides and skill files.
+
+The install includes the authoring, syntax, CLI, API checks, application practices, and MUnit docs under `docs/`, plus the examples those pages refer to. Rerun the setup command to add missing docs to an existing install. Review and update the installed `SKILL.md` if you want the new documentation index in a previously installed skill.
+
+## Copy it manually
+
+Use the CLI to build the self-contained skill bundle, then copy it to your agent’s project skill directory. This keeps the local links, examples, and templates together.
 
 | Agent | Project skill location |
 | --- | --- |
-| Codex | `.agents/skills/mewl/` · [Codex skills](https://developers.openai.com/codex/skills/) |
+| Codex | `.agents/skills/mewl/` · [Codex skills](https://learn.chatgpt.com/docs/build-skills) |
 | Claude Code | `.claude/skills/mewl/` · [Claude Code skills](https://code.claude.com/docs/en/skills) |
 | Cline | `.cline/skills/mewl/` · [Cline skills](https://docs.cline.bot/customization/skills) |
 | Mistral Vibe | `.vibe/skills/mewl/` · [Mistral Vibe project skills](https://github.com/mistralai/mistral-vibe/tree/main/.vibe/skills) |
-| GitHub Copilot | `.github/skills/mewl/` · [Copilot skills](https://docs.github.com/en/copilot/concepts/agents/about-agent-skills) |
+| GitHub Copilot | `.github/skills/mewl/` · [Copilot skills](https://docs.github.com/en/copilot/concepts/customizations/agent-skills) |
 | Other agents | Use the agent’s documented skill directory or ask it to read `skills/mewl/SKILL.md` in the project. |
 
-For example, run this from the Mewl repository after replacing `/path/to/mule-project` with your project directory.
+For example, run this after replacing the destination with the appropriate location from the table.
 
 ```sh
-mkdir -p /path/to/mule-project/.agents/skills/mewl
-cp -R skills/mewl/. /path/to/mule-project/.agents/skills/mewl/
+skill_dir=/path/to/mule-project/.cline/skills/mewl
+stage=$(mktemp -d)
+mewl . --name skill-bundle --output "$stage" --codex
+mkdir -p "$skill_dir"
+cp -Rn "$stage/.agents/skills/mewl/." "$skill_dir/"
 ```
 
 Start a new agent session in the Mule project and try this prompt.
@@ -28,4 +44,4 @@ Start a new agent session in the Mule project and try this prompt.
 
 For agents without skill discovery, keep the package at `skills/mewl/` and include `Read and follow skills/mewl/SKILL.md for Mule changes` in your project instructions or prompt.
 
-To update the skill, copy the package again from this repository. Make shared changes here so every agent receives the same instructions.
+To update an installed skill, review and copy the latest files from this repository.

@@ -122,7 +122,7 @@ fn preview_is_read_only_and_matches_generated_source_and_output_resources() {
     project.ok(&["generate", "demo.mewl", "--output", "out"]);
     assert!(paths.iter().all(|path| Path::new(path).is_file()));
     assert_eq!(
-        fs::read(project.path("resources/config/common.yaml")).unwrap(),
+        fs::read(project.path(".mewl/config/common.yaml")).unwrap(),
         fs::read(project.path("out/src/main/resources/config/common.yaml")).unwrap()
     );
 }
@@ -282,6 +282,18 @@ fn apikit_checks_raml_oas_native_and_explicit_mappings() {
     project.write("demo.mewl", ROUTES);
     project.write("resources/api/contract.yaml", contract);
     project.ok(&["validate", "--json"]);
+
+    let parameterized = contract.replace("/health", "'/orders/{id}'");
+    project.write("resources/api/contract.yaml", &parameterized);
+    let native = ROUTES.replace(r"get:\health:api", r"get:\orders\(id):api");
+    project.write("demo.mewl", &native);
+    project.ok(&["validate", "--json"]);
+    let old_name = native.replace("(id)", "{id}");
+    project.write("demo.mewl", &old_name);
+    project.ok(&["generate", "--output", "parameterized"]);
+    let generated = fs::read_to_string(project.path("parameterized/src/main/mule/demo.xml")).unwrap();
+    assert!(generated.contains(r#"name="get:\orders\(id):api""#));
+    project.write("resources/api/contract.yaml", contract);
     project.write(
         "demo.mewl",
         ROUTES

@@ -1,0 +1,126 @@
+openapi: 3.0.3
+info:
+  title: Dependency Readiness API
+  description: Reports whether the application can reach its required upstream systems.
+  version: v1
+  contact:
+    name: Integration API Team
+    email: api-support@example.com
+  license:
+    name: Apache 2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+externalDocs:
+  description: Readiness API usage and deployment guide.
+  url: https://api.example.com/docs/readiness
+servers:
+- url: https://api.example.com/api/v1
+  description: Production HTTPS endpoint.
+tags:
+- name: Readiness
+  description: Read-only checks of required upstream systems.
+security:
+- BearerAuth: []
+paths:
+  /health:
+    get:
+      operationId: get-health
+      summary: Check application readiness
+      description: Checks whether all required dependencies are available.
+      tags:
+      - Readiness
+      responses:
+        '200':
+          description: All required dependencies responded successfully.
+          headers:
+            Content-Type:
+              description: XML response content type.
+              schema:
+                type: string
+                pattern: ^application/xml$
+                example: application/xml
+              example: application/xml
+          content:
+            application/xml:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example: <health><status>up</status><message>Required dependencies are
+                available.</message><correlationId>440c6088-f301-4809-a598-9a67d3118fcd</correlationId><timestamp>2026-01-10T14:30:00Z</timestamp></health>
+        '429':
+          description: The caller exceeded the request limit.
+          headers:
+            Content-Type:
+              description: XML response content type.
+              schema:
+                type: string
+                pattern: ^application/xml$
+                example: application/xml
+              example: application/xml
+          content:
+            application/xml:
+              schema:
+                $ref: '#/components/schemas/RateLimitError'
+              example: <rateLimitError><message>Too many requests.</message></rateLimitError>
+        '503':
+          description: At least one required dependency failed or timed out.
+          headers:
+            Content-Type:
+              description: XML response content type.
+              schema:
+                type: string
+                pattern: ^application/xml$
+                example: application/xml
+              example: application/xml
+          content:
+            application/xml:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example: <health><status>down</status><message>A required dependency
+                is unavailable.</message><correlationId>c5a2dd1c-8b68-44a3-be26-4621cc282403</correlationId><timestamp>2026-01-10T14:30:00Z</timestamp></health>
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Use a token issued for this service.
+  schemas:
+    Health:
+      type: object
+      description: Readiness of the application and its required dependencies.
+      additionalProperties: false
+      required:
+      - status
+      - message
+      - correlationId
+      - timestamp
+      properties:
+        status:
+          type: string
+          description: Up when every required dependency is available.
+          enum:
+          - up
+          - down
+        message:
+          type: string
+          description: Safe readiness summary.
+        correlationId:
+          type: string
+          description: Mule event correlation ID.
+        timestamp:
+          type: string
+          format: date-time
+          description: Time when the application produced the result.
+      xml:
+        name: health
+    RateLimitError:
+      type: object
+      description: Error returned when the request rate limit is reached.
+      additionalProperties: false
+      required:
+      - message
+      properties:
+        message:
+          type: string
+          description: Safe explanation of the failure.
+      xml:
+        name: rateLimitError

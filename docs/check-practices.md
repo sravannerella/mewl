@@ -5,16 +5,16 @@ Mewl evaluates the 67 rules published in the five pinned rulesets below through 
 ## Run and configure
 
 ```sh
-mewl check --file api-checks.yaml
-mewl check --file api-checks.yaml --json
-mewl check --file api-checks.yaml --spec path/to/another-api.yaml
+mewl check --file .mewl/api-checks.yaml
+mewl check --file .mewl/api-checks.yaml --json
+mewl check --file .mewl/api-checks.yaml --spec path/to/another-api.yaml
 ```
 
-Set `spec` to the RAML or OpenAPI entry file relative to the policy. The repository policy uses the bundled RAML sample. Set a rule to `false` to skip it. Omitted rules default to enabled. OpenAPI Best Practices is skipped for RAML. A passing rule has no findings in the selected specification. Published warning rules retain their severity and report **Fail** when they produce findings.
+Set `spec` to the RAML or OpenAPI entry file relative to the policy. Run `mewl .` to create the project policy at `.mewl/api-checks.yaml`, or run `mewl check --file api-checks.yaml` from the repository root to check the [bundled OpenAPI readiness contract](../sample/governance/readiness.openapi.yaml). Set a rule to `false` to skip it. Omitted rules default to enabled. OpenAPI Best Practices is skipped for RAML. A passing rule has no findings in the selected specification. Published warning rules retain their severity and report **Fail** when they produce findings.
 
-The first enabled run requires Node.js, npm, curl, and network access to npm and the public Exchange Maven endpoint for setup. Mewl verifies downloaded ruleset archives and caches the pinned validator and profiles under `MEWL_HOME`. The evaluator reads the specification and its local references without calling Anypoint or uploading the API. Keep referenced files within the policy directory or the contract directory. Remote references require a local copy.
+The first enabled run requires Node.js, npm, curl, and network access to npm and the public Exchange Maven endpoint for setup. Mewl verifies downloaded ruleset archives and caches the pinned validator and profiles under `MEWL_HOME`. The evaluator reads the specification and its local references without calling Anypoint or uploading the API. Keep referenced files within the project or the selected contract directory. Remote references require a local copy.
 
-Rules run in one batch in catalog order. JSON contains the same statuses and published severity as text. Exit codes are `0` for no failed rules, `1` for rule failures, and `2` for invalid input or a checker error.
+Rules run in one batch in catalog order. Text output is a table with green PASS and red FAIL in a color-capable terminal. Set `NO_COLOR` for plain text. JSON contains the same statuses and published severity as text. Exit codes are `0` for no failed rules, `1` for rule failures, and `2` for invalid input or a checker error.
 
 ## owasp-api-security 2.2.0
 

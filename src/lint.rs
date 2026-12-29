@@ -5,6 +5,8 @@ use super::{
 };
 use anyhow::{bail, Result};
 use serde::Serialize;
+
+mod config_shape;
 use std::{
     collections::BTreeSet,
     fs,
@@ -18,6 +20,18 @@ pub(super) enum Segment {
     Key(&'static str),
     Field(String),
     Index(usize),
+}
+
+// Mule's schema lists core errors, but connectors and applications can add
+// namespaced errors at runtime. Handlers also accept a comma-separated list.
+fn handler_error_types(value: &str, core: &[String]) -> bool {
+    let identifier = |part: &str| {
+        !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    };
+    value.split(',').map(str::trim).all(|kind| {
+        core.iter().any(|entry| entry == kind)
+            || kind.split_once(':').is_some_and(|(namespace, name)| identifier(namespace) && identifier(name))
+    })
 }
 
 #[derive(Serialize)]
@@ -151,6 +165,12 @@ impl Model<'_> {
             }
         };
         let mut diagnostics = Vec::new();
+        if role == Role::Config && node.component == "core:error-handler" {
+            if node.attrs.get("name").is_none_or(|name| name.trim().is_empty()) {
+                diagnostics.push(Diagnostic::new("missing-handler-name", "Give the shared error handler a name.")
+                    .at(Key("name")).at(Key("parameters")));
+            }
+        }
         if node.file_name.is_some() && role != Role::Config {
             diagnostics.push(
                 Diagnostic::new(
@@ -230,6 +250,9 @@ impl Model<'_> {
                     && !expression
                     && !parameter.choices.is_empty()
                     && !parameter.choices.contains(value)
+                    && !(key == "type"
+                        && matches!(node.component.as_str(), "core:on-error-continue" | "core:on-error-propagate")
+                        && handler_error_types(value, &parameter.choices))
                 {
                     diagnostics.push(
                         Diagnostic::new(
@@ -600,6 +623,20 @@ fn validate(app: &App, registry: &Registry, existing: Option<&References>) -> Ve
                     .at(Key("on_error")),
                 );
             }
+            if let Some(reference) = &flow.on_error_ref {
+                let message = if flow.kind == FlowKind::Subflow {
+                    Some("A subflow cannot reference an error handler.".into())
+                } else if !flow.on_error.is_empty() {
+                    Some("Use either inline on_error or on_error_ref for this flow.".into())
+                } else if model.configs.get(reference.as_str()) != Some(&"core:error-handler") {
+                    Some(format!("Unknown global error handler {reference:?}."))
+                } else {
+                    None
+                };
+                if let Some(message) = message {
+                    errors.push(Diagnostic::new("error-handler-reference", message).at(Key("on_error_ref")));
+                }
+            }
             errors.extend(model.nodes(&flow.steps, Role::Processor, "steps"));
             for (handler_index, handler) in flow.on_error.iter().enumerate() {
                 errors.extend(
@@ -785,9 +822,19 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
         let mut app: App = match serde_yaml::from_slice(&bytes) {
             Ok(app) => app,
             Err(error) => {
-                if let Ok(value) = serde_yaml::from_slice(&bytes) {
-                    let diagnostics = handler_diagnostics(&value, "");
+                if let Ok(value) = serde_yaml::from_slice::<serde_yaml::Value>(&bytes) {
+                    if value.get("fileName").is_some() && value.get("name").is_none() {
+                        let mut diagnostics = vec![Diagnostic::new(
+                            "file-entry-fragment",
+                            "This is a Mewl file entry. Add it as an item under `files:` in an application, then validate that application.",
+                        ).at(Segment::Key("fileName"))];
+                        super::lint_locations::annotate(&bytes, &mut diagnostics);
+                        return Ok((diagnostics, 0));
+                    }
+                    let mut diagnostics = handler_diagnostics(&value, "");
+                    diagnostics.extend(config_shape::diagnostics(&value, project));
                     if !diagnostics.is_empty() {
+                        super::lint_locations::annotate(&bytes, &mut diagnostics);
                         return Ok((diagnostics, 0));
                     }
                 }
@@ -826,7 +873,8 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
             }
         };
         let property = super::preflight::prepare_properties(input, &mut app)?;
-        let references = super::preflight::references(project, input, &app, &registry, property.as_ref())?;
+        let mut references = super::preflight::references(project, input, &app, &registry, property.as_ref())?;
+        super::preflight::prepare_apikit_error_handler(&mut app, project.filter(|_| references.is_some()), references.as_mut())?;
         let mut names = resolve_names(&mut app, &registry);
         if names.iter().any(|diagnostic| diagnostic.code == "invalid-error-handler-key") {
             if let Ok(value) = serde_yaml::from_slice(&bytes) {

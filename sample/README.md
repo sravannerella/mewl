@@ -2,11 +2,14 @@
 
 | Example | What it shows |
 | --- | --- |
-| [HTTP health check](sample.mewl) | A minimal listener at `/api/v1/health` and a reusable DataWeave subflow. |
-| [RAML APIKit health check](apikit/sample.mewl) | A specification, router, and convention-named `get:\health:sample-api` flow for the versioned health endpoint. |
+| [HTTP health check](sample.mewl) | A liveness-only listener at `/api/v1/health` and a reusable DataWeave subflow. |
+| [RAML APIKit health check](apikit/sample.mewl) | A liveness-only specification, router, and convention-named `get:\health:sample-api` flow for the versioned health endpoint. |
+| [Governance-ready OpenAPI contract](governance/readiness.openapi.yaml) | A readiness API contract with XML responses that passes all 67 checks in the repository policy. |
 | [Parallel health probes](multi-probe/health-probes.mewl) | An APIKit readiness endpoint that uses Scatter-Gather to run two independent read-only probes. |
 
-Copy the matching sample’s `.mewl` file and its adjacent `resources/` directory into a new directory. Run `mewl install`, `mewl validate`, and `mewl generate` from that directory.
+From the repository root, run `mewl check --file api-checks.yaml` to verify the OpenAPI contract. The contract illustrates governance rules with XML responses. The parallel probe application below uses its own RAML contract.
+
+Copy the matching application sample’s `.mewl` file and its adjacent `resources/` directory into a new directory. Run `mewl install`, `mewl validate`, and `mewl generate` from that directory.
 
 ## Parallel health probes
 

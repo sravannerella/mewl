@@ -12,9 +12,32 @@ types:
       message: string
       correlationId: string
       timestamp: datetime
-/health:
-  get:
-    description: Report whether the application and its required dependencies are ready.
+  ErrorEnvelope:
+    type: object
+    properties:
+      status:
+        type: boolean
+        enum: [false]
+      timestamp: datetime
+      correlationId: string
+      message: string
+      data: ErrorDetails
+  ErrorDetails:
+    type: object
+    properties:
+      errorType:
+        type: string
+        example: "APIKIT:BAD_REQUEST"
+      errorIdentifier:
+        type: string
+        example: BAD_REQUEST
+      errorMessage: string | nil
+      detailedMessage: string | nil
+      errorPayload:
+        type: any
+        description: Payload carried by the Mule error message, or null when absent.
+traits:
+  healthResponses:
     responses:
       200:
         description: Application is ready.
@@ -24,3 +47,37 @@ types:
         description: A required dependency is unavailable.
         body:
           application/json: Health
+  apiErrorResponses:
+    responses:
+      400:
+        description: Bad request.
+        body:
+          application/json: ErrorEnvelope
+      404:
+        description: Resource not found.
+        body:
+          application/json: ErrorEnvelope
+      405:
+        description: Method not allowed.
+        body:
+          application/json: ErrorEnvelope
+      406:
+        description: Not acceptable.
+        body:
+          application/json: ErrorEnvelope
+      415:
+        description: Unsupported media type.
+        body:
+          application/json: ErrorEnvelope
+      500:
+        description: Unexpected server error.
+        body:
+          application/json: ErrorEnvelope
+      501:
+        description: Not implemented.
+        body:
+          application/json: ErrorEnvelope
+/health:
+  get:
+    description: Report whether the application and its required dependencies are ready.
+    is: [healthResponses, apiErrorResponses]

@@ -526,6 +526,115 @@ pub(super) fn nicknames(json: bool) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn list_connectors(query: Option<&str>, json: bool) -> Result<()> {
+    #[derive(Serialize)]
+    struct Entry {
+        prefix: String,
+        coordinate: String,
+        selected: bool,
+    }
+
+    let db = database(&home()?)?;
+    let term = query.unwrap_or_default().trim().to_ascii_lowercase();
+    let mut statement = db.prepare(
+        "SELECT m.prefix, m.group_id || ':' || m.artifact || ':' || m.version,
+                max(s.sha IS NOT NULL)
+         FROM models m
+         LEFT JOIN selected_models s ON s.format = m.format AND s.prefix = m.prefix
+             AND s.group_id = m.group_id AND s.artifact = m.artifact
+             AND s.version = m.version AND s.sha = m.sha
+         WHERE m.format = ?1 AND (instr(lower(m.prefix), ?2) > 0
+             OR instr(lower(m.group_id || ':' || m.artifact || ':' || m.version), ?2) > 0)
+         GROUP BY m.prefix, m.group_id, m.artifact, m.version
+         ORDER BY m.prefix, m.group_id, m.artifact, m.version",
+    )?;
+    let entries = statement
+        .query_map(params![MODEL_FORMAT, term], |row| {
+            Ok(Entry {
+                prefix: row.get(0)?,
+                coordinate: row.get(1)?,
+                selected: row.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if json {
+        println!("{}", serde_json::to_string(&entries)?);
+    } else if entries.is_empty() {
+        println!("No matching connector models in the local cache.");
+    } else {
+        for entry in entries {
+            let status = if entry.selected { "selected" } else { "cached" };
+            println!("{}\t{}\t{status}", entry.prefix, entry.coordinate);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn upgrade_connectors(query: Option<&str>) -> Result<()> {
+    let db = database(&home()?)?;
+    let mut known: std::collections::BTreeMap<(String, String), Vec<String>> = std::collections::BTreeMap::new();
+    let query = query.unwrap_or_default().trim().to_ascii_lowercase();
+    let matches = |labels: &[&str]| labels.iter().any(|label| label.to_ascii_lowercase().contains(&query));
+    let mut models = db.prepare("SELECT DISTINCT prefix, group_id, artifact FROM models WHERE format=?")?;
+    for row in models.query_map([MODEL_FORMAT], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+    })? {
+        let (prefix, group, artifact) = row?;
+        if matches(&[&prefix, &format!("{group}:{artifact}")]) {
+            known.entry((group, artifact)).or_default();
+        }
+    }
+    let mut nicknames = db.prepare("SELECT nickname, coordinate FROM connector_nicknames")?;
+    for row in nicknames.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))? {
+        let (name, coordinate) = row?;
+        if matches(&[&name, &coordinate]) {
+            let pin = super::DeclaredDependency::try_from(super::DependencyInput::Coordinate(coordinate))
+                .map_err(anyhow::Error::msg)?;
+            known.entry((pin.group, pin.artifact)).or_default().push(name);
+        }
+    }
+    if known.is_empty() {
+        println!("No matching connectors in the model cache or saved nicknames.");
+        return Ok(());
+    }
+    let mut failures = 0;
+    for ((group, artifact), names) in known {
+        let coordinate = format!("{group}:{artifact}");
+        let result = (|| -> Result<String> {
+            let version = super::exchange::latest_connector(&group, &artifact)?;
+            let selected = db.query_row(
+                "SELECT version FROM selected_models WHERE format=? AND group_id=? AND artifact=?",
+                params![MODEL_FORMAT, group, artifact], |row| row.get::<_, String>(0),
+            ).optional()?;
+            if selected.as_deref().and_then(super::exchange::release_number) > super::exchange::release_number(&version) {
+                return Ok(format!("kept newer cached version {}", selected.unwrap_or_default()));
+            }
+            let cached = db.query_row(
+                "SELECT prefix, sha FROM models WHERE format=? AND group_id=? AND artifact=? AND version=? ORDER BY rowid DESC LIMIT 1",
+                params![MODEL_FORMAT, group, artifact, version],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            ).optional()?;
+            if let Some((prefix, sha)) = cached {
+                let key = ModelKey { group: group.clone(), artifact: artifact.clone(), version: version.clone(), sha };
+                select(&db, &key, &prefix, true)?;
+            } else {
+                fetch(&coordinate, &version).with_context(|| format!("Could not refresh model for version {version}"))?;
+            }
+            let pin_note = if names.is_empty() { String::new() } else { format!("; nickname pins retained for {}", names.join(", ")) };
+            Ok(format!("selected {version}{pin_note}"))
+        })();
+        match result {
+            Ok(status) => println!("{coordinate}  {status}"),
+            Err(error) => {
+                failures += 1;
+                eprintln!("{coordinate}  {error:#}");
+            }
+        }
+    }
+    ensure!(failures == 0, "{failures} connector upgrades failed");
+    Ok(())
+}
+
 pub(super) fn forget(nickname: &str) -> Result<()> {
     let slug = nickname_slug(nickname);
     ensure!(!slug.is_empty() && !nickname.contains(':'), "Provide a connector nickname");
@@ -614,7 +723,13 @@ pub(super) fn resolve_reference(reference: &str) -> Result<Option<super::Declare
     if let Some(dependency) = cached_connector(name, Some(version))? {
         return Ok(Some(dependency));
     }
-    let (group, artifact) = match nickname_slug(name).as_str() {
+    let Some((group, artifact)) = known_connector(name) else { return Ok(None) };
+    super::DeclaredDependency::try_from(super::DependencyInput::Coordinate(format!("{group}:{artifact}:{version}")))
+        .map(Some).map_err(anyhow::Error::msg)
+}
+
+fn known_connector(name: &str) -> Option<(&'static str, &'static str)> {
+    Some(match nickname_slug(name).as_str() {
         "salesforce" => ("com.mulesoft.connectors", "mule-salesforce-connector"),
         "salesforce-composite" => ("com.mulesoft.connectors", "mule-salesforce-composite-connector"),
         "db" | "database" => ("org.mule.connectors", "mule-db-connector"),
@@ -623,10 +738,28 @@ pub(super) fn resolve_reference(reference: &str) -> Result<Option<super::Declare
         "http" => ("org.mule.connectors", "mule-http-connector"),
         "apikit" => ("org.mule.modules", "mule-apikit-module"),
         "secure-properties" => ("com.mulesoft.modules", "mule-secure-configuration-property-module"),
-        _ => return Ok(None),
-    };
-    super::DeclaredDependency::try_from(super::DependencyInput::Coordinate(format!("{group}:{artifact}:{version}")))
-        .map(Some).map_err(anyhow::Error::msg)
+        _ => return None,
+    })
+}
+
+pub(super) fn resolve_install_reference(reference: super::DependencyReference, cache_only: bool) -> Result<super::DependencyReference> {
+    use super::DependencyReference::{Nickname, Pinned};
+    let Nickname(name) = reference else { return Ok(reference) };
+    if cache_only {
+        ensure!(name.contains(':'), "Specify a version for --cache-only, for example http:1.10.3");
+    }
+    if let Some(pin) = resolve_reference(&name)? {
+        return Ok(Pinned(pin));
+    }
+    if !name.contains(':') {
+        if let Some((group, artifact)) = known_connector(&name) {
+            let version = super::exchange::latest_connector(group, artifact)?;
+            let pin = super::DeclaredDependency::try_from(super::DependencyInput::Coordinate(format!("{group}:{artifact}:{version}")))
+                .map_err(anyhow::Error::msg)?;
+            return Ok(Pinned(pin));
+        }
+    }
+    bail!("Couldn't resolve connector {name:?}. Use mewl search or provide group:artifact:version.")
 }
 
 fn requires_connector_model(group: &str, artifact: &str) -> bool {
@@ -704,6 +837,10 @@ fn maven(directory: &Path, arguments: &[&str]) -> Result<()> {
 }
 
 pub(super) fn resolve_dependencies(project: &Path, directory: &Path) -> Result<()> {
+    resolve_dependencies_with_pom(project, directory, None)
+}
+
+pub(super) fn resolve_dependencies_with_pom(project: &Path, directory: &Path, candidate: Option<&str>) -> Result<()> {
     let output = format!("-DoutputDirectory={}", directory.display());
     let goal = format!("{MAVEN_PLUGIN}:copy-dependencies");
     let mut args = vec![
@@ -712,8 +849,12 @@ pub(super) fn resolve_dependencies(project: &Path, directory: &Path) -> Result<(
         "-Dmdep.useRepositoryLayout=true",
         "-DincludeTypes=jar",
     ];
-    let source = fs::read_to_string(project.join("pom.xml"))?;
-    let temporary = super::project::api_resolution_pom(&source)?.map(|pom| -> Result<_> {
+    let source = match candidate {
+        Some(pom) => std::borrow::Cow::Borrowed(pom),
+        None => std::borrow::Cow::Owned(fs::read_to_string(project.join("pom.xml"))?),
+    };
+    let augmented = super::project::api_resolution_pom(&source)?;
+    let temporary = augmented.as_deref().or(candidate).map(|pom| -> Result<_> {
         let temporary = tempfile::Builder::new().prefix(".mewl-resolve-").suffix(".xml").tempfile_in(project)?;
         fs::write(temporary.path(), pom)?;
         Ok(temporary)
@@ -1012,7 +1153,7 @@ pub(super) fn fetch(name: &str, version: &str) -> Result<()> {
         r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
   <groupId>dev.mewl</groupId><artifactId>fetch</artifactId><version>1</version>
-  <repositories><repository><id>mule-releases</id><url>https://repository.mulesoft.org/nexus/content/repositories/releases/</url></repository><repository><id>anypoint-exchange</id><url>https://maven.anypoint.mulesoft.com/api/v3/maven</url></repository></repositories>
+  <repositories><repository><id>mule-releases</id><url>https://repository.mulesoft.org/nexus/content/repositories/releases/</url></repository><repository><id>mule-public</id><url>https://repository.mulesoft.org/nexus/content/repositories/public/</url></repository><repository><id>anypoint-exchange</id><url>https://maven.anypoint.mulesoft.com/api/v3/maven</url></repository></repositories>
   <dependencies><dependency><groupId>{}</groupId><artifactId>{}</artifactId><version>{}</version><classifier>mule-plugin</classifier></dependency></dependencies>
 </project>"#,
         esc(group)?,
@@ -1059,7 +1200,7 @@ flows:
             - logger: { message: cached }
 "##).unwrap();
         super::super::lint::check(&mut app, &registry, None).unwrap();
-        let files = super::super::render_application(&app, &registry, Map::new()).unwrap();
+        let files = super::super::render_application(&app, &registry, Map::new(), false).unwrap();
         let xml = std::str::from_utf8(&files["src/main/mule/application.xml"]).unwrap();
         assert!(xml.contains("<ee:dynamic-evaluate expression=\"#[vars.script]\">"));
         assert!(xml.contains("<ee:parameters>#[{message: payload}]</ee:parameters>"));

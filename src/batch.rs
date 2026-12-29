@@ -113,14 +113,17 @@ fn parse_projects(arguments: &[String], root: &Path, initializing: bool) -> Resu
     Ok(projects)
 }
 
-pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common: &[DependencyReference], api: Option<project::ApiKind>) -> Result<()> {
+pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common: &[DependencyReference], api: Option<project::ApiKind>, agents: project::AgentSetup) -> Result<Vec<PathBuf>> {
     let mut starters = Vec::new();
+    let mut inputs = Vec::new();
     for Project {
         name,
         directory,
         dependencies,
     } in parse_projects(arguments, root, true)?
     {
+        let defaults = super::defaults::InitDefaults::load(&directory)?;
+        let api = api.or(defaults.api_format);
         let (mut app, mut files) = if api.is_some() {
             project::starter(&name)?
         } else {
@@ -129,20 +132,25 @@ pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common:
             );
             (serde_yaml::from_str::<App>(&yaml)?, Map::new())
         };
+        app.group = defaults.group_id.clone();
         project::merge_dependencies(&mut app, common)?;
         project::merge_dependencies(&mut app, &dependencies)?;
         if with_config {
-            project::add_starter_config(&mut app, &mut files)?;
+            project::add_starter_config(&mut app, &mut files, &defaults)?;
         }
         if let Some(api) = api {
-            project::add_starter_api(&mut app, &mut files, api)?;
+            project::add_starter_api(&mut app, &mut files, api, None)?;
         }
+        project::apply_starter_logger(&mut app, &defaults)?;
         let filename = format!("{name}.mewl");
         let yaml = serde_yaml::to_string(&app)?.into_bytes();
         let input = directory.join(&filename);
+        inputs.push(input.clone());
         let mut guides = Map::new();
-        project::add_agent_guides(&directory, &filename, &mut guides)?;
+        project::add_agent_guides(&directory, &filename, agents, &mut guides)?;
         if input.is_file() && fs::read(&input)? == yaml {
+            project::stage_existing_resources(&directory, &app, &mut guides)?;
+            project::add_check_policy(&directory, Some(&app), &mut guides)?;
             if !guides.is_empty() {
                 starters.push((directory, None, guides));
             }
@@ -157,6 +165,8 @@ pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common:
             name,
             directory.display()
         );
+        project::add_starter_gitignore(&directory, &mut files)?;
+        project::add_check_policy(&directory, Some(&app), &mut files)?;
         files.insert(filename.clone(), yaml);
         files.extend(guides);
         starters.push((directory, Some(filename), files));
@@ -167,7 +177,7 @@ pub(super) fn init(arguments: &[String], root: &Path, with_config: bool, common:
             println!("Created {}", directory.join(filename).display());
         }
     }
-    Ok(())
+    Ok(inputs)
 }
 
 pub(super) fn plan_generation(arguments: &[String], root: &Path, options: super::preflight::Options) -> Result<Vec<project::FileChange>> {
