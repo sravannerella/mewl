@@ -4,9 +4,7 @@ class Mewl < Formula
   homepage "https://github.com/sravannerella/mewl"
   version "0.23.0"
 
-  # A private release can be downloaded separately with an authenticated GitHub CLI.
-  archives = ENV["HOMEBREW_MEWL_ARCHIVES"]
-  release_url = archives ? "file://#{archives}" : "https://github.com/sravannerella/mewl/releases/download/v0.23.0"
+  release_url = "https://github.com/sravannerella/mewl/releases/download/v0.23.0"
 
   on_macos do
     on_arm do

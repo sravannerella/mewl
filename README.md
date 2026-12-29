@@ -35,17 +35,14 @@ Hover over a pinned dependency and click **Remember By**. Use **Mewl: Show Nickn
 
 ## Standalone CLI
 
-Mewl has a Homebrew tap for macOS (Apple Silicon or Intel) and Linux (x86-64). The repository currently requires GitHub access. Sign in with `gh auth login` and configure Git with `gh auth setup-git`.
+Install Mewl with Homebrew on Apple Silicon or Intel macOS, or on Linux x86-64.
 
 ```sh
-brew tap sravannerella/mewl https://github.com/sravannerella/mewl.git
-archives=$(mktemp -d)
-gh release download v0.23.0 --repo sravannerella/mewl --pattern 'mewl-0.23.0-*.tar.gz' --dir "$archives"
-HOMEBREW_MEWL_ARCHIVES="$archives" brew install sravannerella/mewl/mewl
+brew install sravannerella/mewl/mewl
 mewl --version
 ```
 
-When release assets are publicly accessible, `brew install sravannerella/mewl/mewl` downloads them directly. For a private release, use the version in the [Homebrew formula](Formula/mewl.rb) when downloading the archives. Use the same environment variable with `brew upgrade mewl` to upgrade. Remove with `brew uninstall mewl`. [GitHub Releases](https://github.com/sravannerella/mewl/releases/latest)
+Use `brew upgrade mewl` to update or `brew uninstall mewl` to remove it. The tap requires public access to the release archives. [GitHub Releases](https://github.com/sravannerella/mewl/releases/latest)
 
 ```sh
 mewl .
