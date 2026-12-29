@@ -1,8 +1,12 @@
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const tar = require("tar");
+const { stageRelease } = require("../cli-download");
 const { createRuntime } = require("../cli-runtime");
 
 const binary = process.platform === "win32" ? "mewl.exe" : "mewl";
@@ -29,24 +33,25 @@ async function fixture(t) {
     }
   };
   await writeTool(path.join(bundle, binary));
+  const version = execFileSync(path.join(bundle, binary), ["--version"], { encoding: "utf8" }).trim().split(" ")[1];
   const state = new Map();
   const context = {
     globalStorageUri: { fsPath: storage },
     globalState: { get: key => state.get(key), update: async (key, value) => state.set(key, value) },
-    extension: { packageJSON: { version: "0.22.2" } },
+    extension: { packageJSON: { version } },
     asAbsolutePath: relative => path.join(root, "extension", relative),
   };
-  return { context, storage, system, writeTool };
+  return { context, storage, system, writeTool, bundle, root, version };
 }
 
 test("installs the bundled CLI once and removes only the managed copy", async t => {
-  const { context, storage } = await fixture(t);
+  const { context, storage, version } = await fixture(t);
   await fs.mkdir(storage);
   const preference = path.join(storage, "other-data");
   await fs.writeFile(preference, "keep");
   const runtime = createRuntime(context);
   await Promise.all([runtime.ensure(), runtime.ensure()]);
-  assert.equal(runtime.executable, path.join(storage, "managed-cli", "0.22.2", binary));
+  assert.equal(runtime.executable, path.join(storage, "managed-cli", version, binary));
   assert.ok(await runtime.hasManaged());
   await runtime.remove();
   assert.equal(await runtime.hasManaged(), false);
@@ -72,4 +77,61 @@ test("reuses a working existing CLI from PATH or an explicit setting", async t =
     assert.equal(await runtime.hasManaged(), false);
   }
   assert.ok((await fs.stat(override)).isFile());
+});
+
+async function mockRelease(t, { bundle, root, version }, { badChecksum, privateRelease } = {}) {
+  const platform = `${process.platform}-${process.arch}`;
+  const name = `mewl-${version}-${platform}.tar.gz`;
+  const archive = path.join(root, name);
+  await tar.c({ cwd: bundle, file: archive, gzip: true }, [binary]);
+  const bytes = await fs.readFile(archive);
+  await fs.unlink(path.join(bundle, binary));
+  const digest = badChecksum ? "0".repeat(64) : createHash("sha256").update(bytes).digest("hex");
+  return t.mock.fn(async (url, { headers }) => {
+    if (privateRelease && headers?.Authorization !== "Bearer test-token") {
+      return new Response(null, { status: 404 });
+    }
+    if (url === `https://api.github.com/repos/sravannerella/mewl/releases/tags/v${version}`) {
+      return new Response(JSON.stringify({ assets: [{ id: 123, name, digest: `sha256:${digest}`, size: bytes.length }] }));
+    }
+    if (privateRelease) {
+      assert.equal(url, "https://api.github.com/repos/sravannerella/mewl/releases/assets/123");
+      assert.equal(headers.Accept, "application/octet-stream");
+    } else {
+      assert.equal(url, `https://github.com/sravannerella/mewl/releases/download/v${version}/${name}`);
+    }
+    return new Response(bytes);
+  });
+}
+
+test("explicit setup downloads and reuses the matching verified release when the bundle is missing", async t => {
+  const files = await fixture(t);
+  const fetch = await mockRelease(t, files);
+  const runtime = createRuntime(files.context, (...args) => stageRelease(...args, fetch));
+  await runtime.ensure();
+  assert.equal(fetch.mock.callCount(), 0);
+  await runtime.reinstall();
+  assert.equal(runtime.executable, path.join(files.storage, "managed-cli", files.version, binary));
+  assert.equal(fetch.mock.callCount(), 2);
+  await runtime.reinstall();
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test("a mismatched archive checksum leaves no installed binary", async t => {
+  const files = await fixture(t);
+  const fetch = await mockRelease(t, files, { badChecksum: true });
+  const runtime = createRuntime(files.context, (...args) => stageRelease(...args, fetch));
+  await assert.rejects(runtime.reinstall(), /SHA-256 verification failed/);
+  assert.equal(runtime.executable, binary);
+  assert.deepEqual(await fs.readdir(path.join(files.storage, "managed-cli", files.version)), []);
+});
+
+test("private release setup requests GitHub access and installs the verified asset", async t => {
+  const files = await fixture(t);
+  const fetch = await mockRelease(t, files, { privateRelease: true });
+  const runtime = createRuntime(files.context, (...args) => stageRelease(...args, fetch));
+  const signIn = t.mock.fn(async () => "test-token");
+  await runtime.reinstall("mewl", signIn);
+  assert.equal(signIn.mock.callCount(), 1);
+  assert.equal(runtime.executable, path.join(files.storage, "managed-cli", files.version, binary));
 });

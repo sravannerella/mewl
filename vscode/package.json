@@ -130,12 +130,14 @@
     }
   },
   "dependencies": {
+    "node-fetch": "^2.7.0",
+    "tar": "^7.5.24",
     "yaml": "^2.8.2"
   },
   "author": "Sravan Nerella",
   "icon": "icon.png",
   "repository": {
     "type": "git",
-    "url": "https://github.com/sravannerella/mule-rusty.git"
+    "url": "https://github.com/sravannerella/mewl.git"
   }
 }

@@ -70,7 +70,15 @@ jobs:
             node ../packager/node_modules/@vscode/vsce/vsce package --target "$platform" --out "../dist/mewl-vscode-$version-$platform.vsix"
             rm "cli/$binary"
           done
+      - name: Generate the Homebrew formula from the release archives
+        run: bash scripts/render-homebrew-formula.sh "${GITHUB_REF_NAME#v}" dist > dist/mewl.rb
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --latest
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --latest
+          {
+            echo 'To update the Homebrew tap, run this from the default branch and commit Formula/mewl.rb:'
+            echo
+            printf '`gh release download %s --pattern mewl.rb --dir Formula --clobber`\n' "$GITHUB_REF_NAME"
+          } >> "$GITHUB_STEP_SUMMARY"
