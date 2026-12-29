@@ -3,7 +3,7 @@
   "displayName": "Mewl",
   "publisher": "SravanNerella",
   "description": "Mewl language support, connector-aware editing, and YAML formatting.",
-  "version": "0.22.2",
+  "version": "0.23.0",
   "engines": {
     "vscode": "^1.85.0"
   },
