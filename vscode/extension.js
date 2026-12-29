@@ -218,16 +218,21 @@ async function activate(context) {
 
   async function setupCli() {
     try {
-      await runtime.reinstall();
-      if (runtime.executable !== "mewl") {
-        vscode.window.showInformationMessage("The bundled Mewl CLI is ready.");
-      } else {
-        vscode.window.showInformationMessage("Mewl uses the CLI on PATH or the path in mewl.executable. Platform VSIX releases include a CLI.");
-      }
+      const preferred = configuredExecutable(vscode.window.activeTextEditor?.document.uri);
+      await vscode.window.withProgress({
+        location: vscode.ProgressLocation.Notification,
+        title: "Setting up the Mewl CLI",
+      }, () => runtime.reinstall(preferred, async () => {
+        const session = await vscode.authentication.getSession("github", ["repo"], {
+          createIfNone: true,
+        });
+        return session?.accessToken;
+      }));
+      vscode.window.showInformationMessage("The Mewl CLI is ready.");
       refresh();
     } catch (error) {
       output.appendLine("CLI setup: " + error.message);
-      vscode.window.showErrorMessage("Mewl CLI setup failed. See the Mewl output channel.");
+      vscode.window.showErrorMessage(`Mewl CLI setup failed. ${error.message}`);
     }
   }
 

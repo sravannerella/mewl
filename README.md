@@ -6,13 +6,13 @@
 
 Write Mule applications in shorthand YAML. Validate them against connector models and generate Mule XML from VS Code or the CLI.
 
-[Download](https://github.com/sravannerella/mule-rusty/releases/latest) · [CLI reference](docs/cli.md) · [Syntax](docs/syntax.md) · [Examples](sample/README.md) · [Report an issue](https://github.com/sravannerella/mule-rusty/issues)
+[Download](https://github.com/sravannerella/mewl/releases/latest) · [CLI reference](docs/cli.md) · [Syntax](docs/syntax.md) · [Examples](sample/README.md) · [Report an issue](https://github.com/sravannerella/mewl/issues)
 
-> Mewl is an early release. Run `git init` and make a baseline commit before generating so you can review and recover changes. [Report an issue](https://github.com/sravannerella/mule-rusty/issues/new)
+> Mewl is an early release. Run `git init` and make a baseline commit before generating so you can review and recover changes. [Report an issue](https://github.com/sravannerella/mewl/issues/new)
 
 ## Quick start
 
-1. Download the VSIX for your platform and run **Extensions: Install from VSIX…** in VS Code. The extension sets up its bundled CLI when Mewl is missing.
+1. Download the VSIX for your platform and run **Extensions: Install from VSIX…** in VS Code. The extension sets up its bundled CLI when Mewl is missing. If the bundle is absent, run **Mewl: Set Up CLI** to download and verify the matching release. Sign in to GitHub if prompted.
 2. Open a trusted project folder. Press **Ctrl+Shift+P** or **Cmd+Shift+P** and type `Mewl`. You can also press **Ctrl+P** or **Cmd+P**, then type `>Mewl`.
 3. Run **Mewl: Initialize → Install → Validate → Generate**. Install Maven and a compatible JDK for connector dependencies.
 
@@ -35,7 +35,14 @@ Hover over a pinned dependency and click **Remember By**. Use **Mewl: Show Nickn
 
 ## Standalone CLI
 
-Download and extract the CLI for your platform from [Releases](https://github.com/sravannerella/mule-rusty/releases/latest), then put it on your `PATH`. Rust is only needed if you build the CLI from source.
+Install Mewl with Homebrew on Apple Silicon or Intel macOS, or on Linux x86-64.
+
+```sh
+brew install sravannerella/mewl/mewl
+mewl --version
+```
+
+Use `brew upgrade mewl` to update or `brew uninstall mewl` to remove it. The tap requires public access to the release archives. [GitHub Releases](https://github.com/sravannerella/mewl/releases/latest)
 
 ```sh
 mewl .
@@ -44,7 +51,7 @@ mewl validate
 mewl generate
 ```
 
-Use **Mewl: Uninstall** when you want VS Code to ask whether to also remove its managed CLI. For a standalone installation, run `mewl uninstall`.
+Use **Mewl: Uninstall** when you want VS Code to ask whether to also remove its managed CLI. For a manual installation, run `mewl uninstall`.
 
 Run `mewl generate tests` to start a separate MUnit definition from existing flows. [Experimental MUnit and Postman guide](docs/munit.md)
 
