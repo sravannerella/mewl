@@ -69,6 +69,38 @@ fn diagnostics(output: Output) -> Value {
 }
 
 #[test]
+fn new_applications_pin_http_1_12_3_and_existing_pins_survive_init() {
+    let project = Project::new();
+    project.ok(&[".", "--name", "starter", "--output", "plain"]);
+    project.ok(&[".", "--name", "starter-api", "--output", "api", "--with-api", "OAS"]);
+    for path in ["plain/starter.mewl", "api/starter-api.mewl"] {
+        let source = fs::read_to_string(project.path(path)).unwrap();
+        assert!(source.contains("org.mule.connectors:mule-http-connector:1.12.3"));
+    }
+    let plain = "plain/starter.mewl";
+    let source = fs::read_to_string(project.path(plain)).unwrap().replace(
+        "org.mule.connectors:mule-http-connector:1.12.3",
+        "org.mule.connectors:mule-http-connector:1.10.3",
+    );
+    project.write(plain, &source);
+    project.ok(&[".", "--output", "plain"]);
+    assert_eq!(fs::read_to_string(project.path(plain)).unwrap(), source);
+}
+
+#[test]
+fn cache_only_and_later_project_install_reuse_a_model_without_maven() {
+    let project = Project::new();
+    project.model("cached", "mule-cached-connector", json!({"ping":{"role":"processor"}}));
+    let coordinate = "com.example:mule-cached-connector:1.0.0";
+    let result = project.ok(&["install", "--cache-only", "--", coordinate]);
+    assert!(String::from_utf8_lossy(&result.stdout).contains("Reused cached model"));
+    project.write("demo.mewl", format!("{APP}dependencies: [{coordinate}]\n"));
+    project.ok(&["install", "demo.mewl"]);
+    let pom = fs::read_to_string(project.path("pom.xml")).unwrap();
+    assert!(pom.contains("<artifactId>mule-cached-connector</artifactId>"));
+}
+
+#[test]
 fn folder_validation_reports_each_application_and_skips_auxiliary_files() {
     let project = Project::new();
     project.write("apps/good/main.mewl", APP);

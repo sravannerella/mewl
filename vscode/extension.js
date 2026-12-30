@@ -5,7 +5,7 @@ const vscode = require("vscode");
 const { isMap, isPair, isScalar, isSeq, parseDocument, visit } = require("yaml");
 
 const authoring = require("./mewl-schema.json");
-const { renderModel } = require("./model-preview");
+const { modelCoordinate, renderModel } = require("./model-preview");
 const { documentKind, formatYaml } = require("./language");
 const { cliEnvironment, createRuntime, executableSetting } = require("./cli-runtime");
 
@@ -434,17 +434,44 @@ async function activate(context) {
     let selection = field;
     let panel;
     let request = 0;
+    let fetchable = new Set();
+    const fetching = new Set();
     async function readDocs() {
       const model = await readModel(document, cancellation.token);
       if (!model) {
         return null;
       }
+      const cached = new Set(Object.values(model.modules).map(modelCoordinate).filter(Boolean));
+      const dependencies = parseDocument(document.getText()).get("dependencies", true);
+      const declared = isSeq(dependencies) ? dependencies.items.map(dependencyCoordinate).filter(Boolean) : [];
+      fetchable = new Set([...cached, ...declared]);
+      const missing = [...new Set(declared)].filter(coordinate => !cached.has(coordinate));
       const rule = selection && componentRule(model, selection.component, parentRule(model, selection.ancestors));
       if (rule) {
         return renderModel(project, model, { component: selection.component, rule });
       }
       selection = undefined;
-      return renderModel(project, model, null, await readNicknames(document));
+      return renderModel(project, model, null, await readNicknames(document), missing);
+    }
+
+    async function fetchModel(coordinate) {
+      if (typeof coordinate !== "string" || validateCoordinate(coordinate) ||
+          !fetchable.has(coordinate) || fetching.has(coordinate)) {
+        return;
+      }
+      fetching.add(coordinate);
+      try {
+        const folder = projectFor(document.fileName) ?? path.dirname(document.fileName);
+        const ok = await runProjectCommand("Fetching connector model", ["install", "--cache-only", "--", coordinate], document, folder);
+        if (ok) {
+          refresh();
+          void vscode.window.showInformationMessage(`Connector model ready for ${coordinate}.`);
+        } else if (!cancellation.token.isCancellationRequested) {
+          void panel.webview.postMessage({ type: "fetchModelError", coordinate, message: "Couldn’t fetch the model. See the Mewl output channel." });
+        }
+      } finally {
+        fetching.delete(coordinate);
+      }
     }
 
     async function reload() {
@@ -484,6 +511,8 @@ async function activate(context) {
       const subscription = panel.webview.onDidReceiveMessage(async message => {
         if (message?.type === "nicknames") {
           await manageNicknames(document);
+        } else if (message?.type === "fetchModel") {
+          await fetchModel(message.coordinate);
         } else if (message?.type === "home") {
           selection = undefined;
           await reload();

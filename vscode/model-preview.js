@@ -65,6 +65,7 @@ function modelPanelScript() {
   }));
   const sections = Array.from(document.querySelectorAll("[data-model-section]"));
   const navigation = Array.from(document.querySelectorAll("nav a"));
+  const fetchButtons = Array.from(document.querySelectorAll("[data-fetch-model]"));
   const expanded = new Map();
 
   function filter() {
@@ -111,9 +112,23 @@ function modelPanelScript() {
   document.getElementById("model-nicknames").addEventListener("click", () => {
     vscode.postMessage({ type: "nicknames" });
   });
+  for (const button of fetchButtons) {
+    button.addEventListener("click", () => {
+      const coordinate = button.dataset.fetchModel;
+      button.disabled = true;
+      status.textContent = `Fetching model for ${coordinate}…`;
+      vscode.postMessage({ type: "fetchModel", coordinate });
+    });
+  }
   window.addEventListener("message", ({ data }) => {
     if (data?.type === "refreshError") {
       refresh.disabled = false;
+      status.textContent = data.message;
+    }
+    if (data?.type === "fetchModelError") {
+      for (const button of fetchButtons) {
+        if (button.dataset.fetchModel === data.coordinate) { button.disabled = false; }
+      }
       status.textContent = data.message;
     }
   });
@@ -149,6 +164,7 @@ function document(title, content, showHome = false) {
   summary:focus-visible, a:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
   details { border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); }
   .role, .coordinate { color: var(--vscode-descriptionForeground); }
+  .coordinate button { margin-left: .65em; }
   .role, .required { margin-left: .65em; font-size: .85em; }
   .required { color: var(--vscode-editorInfo-foreground); }
   .component { padding: .25em 0 1em .6em; }
@@ -172,22 +188,27 @@ ${content}</main>
 <script nonce="${nonce}">(${modelPanelScript.toString()})();</script></body></html>`;
 }
 
-function coordinate(module) {
+function modelCoordinate(module) {
   const dependency = module?.dependency;
-  return dependency ? code([dependency.group, dependency.artifact, dependency.version].join(":")) : "";
+  return dependency ? [dependency.group, dependency.artifact, dependency.version].join(":") : "";
 }
 
-function renderModel(project, model, selected, nicknames = []) {
+function connectorAction(coordinate) {
+  return coordinate ? `<p class="coordinate">${code(coordinate)}
+    <button type="button" data-fetch-model="${escape(coordinate)}" aria-label="Fetch model for ${escape(coordinate)}">Fetch model</button></p>` : "";
+}
+
+function renderModel(project, model, selected, nicknames = [], missing = []) {
   if (selected) {
     const { component, rule } = selected;
     const module = model.modules[component.split(":")[0]];
-    const origin = coordinate(module);
+    const origin = connectorAction(modelCoordinate(module));
     const metadata = [
       ["Namespace", module?.namespace],
       ["XML schema", module?.schema],
     ].filter(([, value]) => value).map(([label, value]) => `<dt>${label}</dt><dd>${code(value)}</dd>`).join("");
     return document(component, `<h1>${code(component)}</h1><p>${escape(roles[rule.role] ?? rule.role)}</p>
-      ${origin ? `<p class="coordinate">${origin}</p>` : ""}
+      ${origin}
       <article data-model-entry="${escape(component)}">
         ${componentDetails(component, rule)}
         ${metadata ? `<details><summary>XML reference</summary><dl>${metadata}</dl></details>` : ""}
@@ -196,18 +217,21 @@ function renderModel(project, model, selected, nicknames = []) {
   const modules = Object.entries(model.modules);
   const navigation = modules.map(([prefix], index) => `<a href="#connector-${index}">${escape(prefix)}</a>`).join("");
   const sections = modules.map(([prefix, module], index) => {
-    const origin = coordinate(module);
+    const origin = connectorAction(modelCoordinate(module));
     const components = Object.entries(module.components).map(([name, rule]) => {
       const component = `${prefix}:${name}`;
       return `<details data-model-entry="${escape(component)}"><summary>${code(name)}<span class="role">${escape(roles[rule.role] ?? rule.role)}</span></summary>
         ${componentDetails(component, rule)}</details>`;
     }).join("");
     return `<section id="connector-${index}" data-model-section><h2>${escape(prefix)}</h2>
-      ${origin ? `<p class="coordinate">${origin}</p>` : ""}${components}</section>`;
+      ${origin}${components}</section>`;
   }).join("");
+  const uncached = missing.length
+    ? `<section><h2>Uncached connector models</h2>${missing.map(connectorAction).join("")}</section>`
+    : "";
   return document(`${project} connector model`, `<h1>Connector model</h1><p>${escape(project)}</p>
     <nav aria-label="Connectors">${navigation}</nav>
-    <section><h2>Connector nicknames</h2>${nicknameList(nicknames)}</section>${sections}`);
+    ${uncached}<section><h2>Connector nicknames</h2>${nicknameList(nicknames)}</section>${sections}`);
 }
 
 function nicknameList(nicknames) {
@@ -219,4 +243,4 @@ function nicknameList(nicknames) {
   return `<table aria-label="Connector nicknames"><thead><tr><th>Nickname</th><th>Maven coordinate</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
-module.exports = { renderModel };
+module.exports = { modelCoordinate, renderModel };

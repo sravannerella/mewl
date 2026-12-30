@@ -34,6 +34,8 @@ Right-click a folder in the Explorer to validate, generate, or check all Mewl pr
 
 Press **Ctrl+Space** for suggestions. Hover over a config for a connection example and a link to its model docs. The book icon opens the connector model. Use **Home** in a component page to return to the connector list and saved nicknames.
 
+Choose **Fetch model** beside a connector version to cache that exact model. Declared Maven coordinates appear under **Uncached connector models** until their models are available. Later installs reuse models from the same Mewl SQLite cache.
+
 Successful installs refresh diagnostics and open model docs. For terminal installs, run the same CLI with the same `MEWL_HOME` as VS Code uses so both see the same cache. Use **Remember By** on a pinned dependency to save a nickname.
 
 Use the **Mewl: Uninstall** command to choose whether to delete the managed CLI. The standard VS Code Extensions uninstall action cannot ask about CLI cleanup and keeps that installation.
