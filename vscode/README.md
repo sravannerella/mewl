@@ -38,6 +38,8 @@ Choose **Fetch model** beside a connector version to cache that exact model. Dec
 
 In the model viewer, use **Find connectors in Anypoint Exchange** to search for connectors such as `salesforce composite`. Choose **Download model** to cache the listed version for later, or **Add to project** to pin it in the open application and update its dependencies.
 
+Downloaded models open in the viewer after the download finishes. Use **Cached connector models** or **View model** in Exchange results to reopen an exact cached version, including connectors outside the current project.
+
 Successful installs refresh diagnostics and open model docs. For terminal installs, run the same CLI with the same `MEWL_HOME` as VS Code uses so both see the same cache. Use **Remember By** on a pinned dependency to save a nickname.
 
 Use the **Mewl: Uninstall** command to choose whether to delete the managed CLI. The standard VS Code Extensions uninstall action cannot ask about CLI cleanup and keeps that installation.

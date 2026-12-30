@@ -94,10 +94,11 @@ function modelPanelScript() {
     status.textContent = terms.length
       ? matches ? `${matches} matching component${matches === 1 ? "" : "s"}` : "No matching documentation."
       : "";
-    vscode.setState({ search: search.value });
+    vscode.setState({ search: search.value, scope: search.dataset.scope });
   }
 
-  search.value = vscode.getState()?.search ?? "";
+  const savedSearch = vscode.getState();
+  search.value = savedSearch?.scope === search.dataset.scope ? savedSearch.search : "";
   search.addEventListener("input", filter);
   refresh.addEventListener("click", () => {
     refresh.disabled = true;
@@ -112,6 +113,11 @@ function modelPanelScript() {
   document.getElementById("model-nicknames").addEventListener("click", () => {
     vscode.postMessage({ type: "nicknames" });
   });
+  for (const button of document.querySelectorAll("[data-view-cached-model]")) {
+    button.addEventListener("click", () => {
+      vscode.postMessage({ type: "viewCachedModel", coordinate: button.dataset.viewCachedModel });
+    });
+  }
   const exchangeForm = document.getElementById("exchange-form");
   const exchangeStatus = document.getElementById("exchange-status");
   exchangeForm.addEventListener("submit", event => {
@@ -187,6 +193,8 @@ function document(title, content, showHome, exchange) {
   .exchange-result { padding: .65em .4em; border-bottom: 1px solid var(--vscode-panel-border); }
   .exchange-result h3 { margin: 0; }
   .exchange-actions { display: flex; flex-wrap: wrap; gap: .5em; align-items: center; }
+  .cached-models .coordinate { display: flex; flex-wrap: wrap; gap: .4em .65em; align-items: center; }
+  .cached-models button { margin-left: 0; }
   .role, .required { margin-left: .65em; font-size: .85em; }
   .required { color: var(--vscode-editorInfo-foreground); }
   .component { padding: .25em 0 1em .6em; }
@@ -201,7 +209,8 @@ function document(title, content, showHome, exchange) {
 </style></head><body><main>
 <div class="toolbar">
   ${showHome ? '<button type="button" id="model-home">Home</button>' : ""}
-  <label><input type="search" id="model-search" aria-label="Search model docs" placeholder="Search components or parameters"></label>
+  <label><input type="search" id="model-search" data-scope="${escape(exchange.cachedView ?? "project")}"
+    aria-label="Search model docs" placeholder="Search components or parameters"></label>
   <button type="button" id="model-refresh">Refresh model</button>
   <button type="button" id="model-nicknames">Connector nicknames</button>
 </div>
@@ -221,8 +230,13 @@ function connectorAction(coordinate) {
     <button type="button" data-fetch-model="${escape(coordinate)}" aria-label="Fetch model for ${escape(coordinate)}">Fetch model</button></p>` : "";
 }
 
-function exchangeSearch({ query = "", results = [], declared = [], loading, error }, showHome) {
+function viewCachedModel(coordinate) {
+  return `<button type="button" data-view-cached-model="${escape(coordinate)}" aria-label="View model for ${escape(coordinate)}">View model</button>`;
+}
+
+function exchangeSearch({ query = "", results = [], declared = [], cachedModels = [], loading, error }, showHome) {
   const installed = new Set(declared);
+  const cached = new Set(cachedModels.map(({ coordinate }) => coordinate));
   const artifact = coordinate => coordinate.slice(0, coordinate.lastIndexOf(":"));
   const pinned = new Set(declared.map(artifact));
   const entries = results.map(result => {
@@ -236,7 +250,8 @@ function exchangeSearch({ query = "", results = [], declared = [], loading, erro
       <p>${code(coordinate)}${metadata ? ` · ${escape(metadata)}` : ""}</p>
       ${description ? `<p>${escape(description.length > 240 ? description.slice(0, 237) + "…" : description)}</p>` : ""}
       <div class="exchange-actions">
-        <button type="button" data-fetch-model="${escape(coordinate)}">Download model</button>
+        ${cached.has(coordinate) ? viewCachedModel(coordinate) :
+          `<button type="button" data-fetch-model="${escape(coordinate)}">Download model</button>`}
         ${installed.has(coordinate) ? "<span>In project</span>" :
           `<button type="button" data-add-connector="${escape(coordinate)}">${pinned.has(artifact(coordinate)) ? "Update project pin" : "Add to project"}</button>`}
       </div></article>`;
@@ -285,9 +300,17 @@ function renderModel(project, model, selected, nicknames = [], missing = [], exc
   const uncached = missing.length
     ? `<section><h2>Uncached connector models</h2>${missing.map(connectorAction).join("")}</section>`
     : "";
+  if (exchange.cachedView) {
+    return document("Cached connector model", `<h1>Cached connector model</h1>${sections}`, true, exchange);
+  }
+  const projectModels = new Set(modules.map(([, module]) => modelCoordinate(module)));
+  const library = (exchange.cachedModels ?? []).filter(({ coordinate }) => !projectModels.has(coordinate));
+  const cached = library.length ? `<details class="cached-models"><summary>Cached connector models (${library.length})</summary>
+    ${library.map(({ coordinate }) => `<p class="coordinate">${code(coordinate)}${viewCachedModel(coordinate)}</p>`).join("")}
+  </details>` : "";
   return document(`${project} connector model`, `<h1>Connector model</h1><p>${escape(project)}</p>
     <nav aria-label="Connectors">${navigation}</nav>
-    ${uncached}<section><h2>Connector nicknames</h2>${nicknameList(nicknames)}</section>${sections}`, false, exchange);
+    ${uncached}${cached}<section><h2>Connector nicknames</h2>${nicknameList(nicknames)}</section>${sections}`, false, exchange);
 }
 
 function nicknameList(nicknames) {

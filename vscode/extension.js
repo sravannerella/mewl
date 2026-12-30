@@ -71,12 +71,11 @@ function projectFor(file) {
 
 const modelCache = new Map();
 
-function readModel(document, token) {
-  const project = projectFor(document.fileName);
-  const dependencies = parseDocument(document.getText()).get("dependencies", true);
-  const declared = Array.isArray(dependencies?.items)
-    ? dependencies.items.map(item => item?.toJSON?.()).filter(item => item != null)
-    : [];
+function readModel(document, token, coordinate) {
+  const project = coordinate ? undefined : projectFor(document.fileName);
+  const dependencies = coordinate ? undefined : parseDocument(document.getText()).get("dependencies", true);
+  const declared = coordinate ? [coordinate] : (dependencies?.items ?? [])
+    .map(item => item?.toJSON?.()).filter(item => item != null);
   const source = JSON.stringify({ dependencies: declared });
   const configured = configuredExecutable(document.uri);
   const executable = cliExecutable(configured);
@@ -436,21 +435,52 @@ async function activate(context) {
     let panel;
     let request = 0;
     let fetchable = new Set();
+    let cachedSelection;
+    let inventory = [];
     const fetching = new Set();
     let discovery = { query: "", results: [] };
     let searchChild;
     let searchRequest = 0;
+    async function readInventory() {
+      return new Promise(resolve => {
+        cli(document, ["connectors", "--json"], undefined, (error, stdout, stderr) => {
+          try {
+            if (error) { throw new Error(stderr.trim() || error.message); }
+            const entries = JSON.parse(stdout);
+            if (!Array.isArray(entries)) { throw new Error("Invalid connector cache response"); }
+            resolve(entries.filter(entry => typeof entry?.coordinate === "string" &&
+              typeof entry.prefix === "string" && !validateCoordinate(entry.coordinate)));
+          } catch (failure) {
+            output.appendLine("Connector cache: " + failure.message);
+            resolve([]);
+          }
+        });
+      });
+    }
+
     async function readDocs() {
-      const model = await readModel(document, cancellation.token);
+      const coordinate = cachedSelection;
+      const [model, cachedModels] = await Promise.all([
+        readModel(document, cancellation.token, coordinate),
+        readInventory(),
+      ]);
       if (!model) {
         return null;
       }
-      const cached = new Set(Object.values(model.modules).map(modelCoordinate).filter(Boolean));
+      inventory = cachedModels;
       const dependencies = parseDocument(document.getText()).get("dependencies", true);
       const declared = isSeq(dependencies) ? dependencies.items.map(dependencyCoordinate).filter(Boolean) : [];
+      const exchange = { ...discovery, declared, cachedModels };
+      if (coordinate) {
+        const module = Object.entries(model.modules).find(([, entry]) => modelCoordinate(entry) === coordinate);
+        if (!module) { throw new Error(`Cached model unavailable for ${coordinate}`); }
+        fetchable = new Set([coordinate]);
+        return renderModel(project, { modules: Object.fromEntries([module]) }, null, [], [],
+          { ...exchange, cachedView: coordinate });
+      }
+      const cached = new Set(Object.values(model.modules).map(modelCoordinate).filter(Boolean));
       fetchable = new Set([...cached, ...declared]);
       const missing = [...new Set(declared)].filter(coordinate => !cached.has(coordinate));
-      const exchange = { ...discovery, declared };
       const rule = selection && componentRule(model, selection.component, parentRule(model, selection.ancestors));
       if (rule) {
         return renderModel(project, model, { component: selection.component, rule }, [], [], exchange);
@@ -514,6 +544,12 @@ async function activate(context) {
         const ok = await runProjectCommand(addToProject ? "Adding connector to project" : "Fetching connector model",
           [...args, "--", coordinate], document, folder);
         if (ok) {
+          if (addToProject) {
+            cachedSelection = undefined;
+          } else if (!fetchable.has(coordinate)) {
+            cachedSelection = coordinate;
+            selection = undefined;
+          }
           refresh();
           void vscode.window.showInformationMessage(addToProject
             ? `Installed ${coordinate} in ${project}.` : `Connector model ready for ${coordinate}.`);
@@ -544,7 +580,7 @@ async function activate(context) {
         return;
       }
       if (docs) {
-        panel.title = selection?.component ?? `${project} model`;
+        panel.title = cachedSelection ? "Cached connector model" : selection?.component ?? `${project} model`;
         panel.webview.html = docs;
       } else {
         panel.webview.postMessage({ type: "refreshError", message: "Couldn’t reload the model. Install dependencies and try again." });
@@ -572,7 +608,14 @@ async function activate(context) {
           searchExchange(message.query);
         } else if (message?.type === "addConnector") {
           await fetchModel(message.coordinate, true);
+        } else if (message?.type === "viewCachedModel") {
+          if (inventory.some(entry => entry.coordinate === message.coordinate)) {
+            cachedSelection = message.coordinate;
+            selection = undefined;
+            await reload();
+          }
         } else if (message?.type === "home") {
+          cachedSelection = undefined;
           selection = undefined;
           await reload();
         } else if (message?.type === "refresh") {
