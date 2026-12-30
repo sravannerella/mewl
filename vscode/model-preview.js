@@ -65,7 +65,7 @@ function modelPanelScript() {
   }));
   const sections = Array.from(document.querySelectorAll("[data-model-section]"));
   const navigation = Array.from(document.querySelectorAll("nav a"));
-  const fetchButtons = Array.from(document.querySelectorAll("[data-fetch-model]"));
+  const connectorButtons = Array.from(document.querySelectorAll("[data-fetch-model], [data-add-connector]"));
   const expanded = new Map();
 
   function filter() {
@@ -112,12 +112,28 @@ function modelPanelScript() {
   document.getElementById("model-nicknames").addEventListener("click", () => {
     vscode.postMessage({ type: "nicknames" });
   });
-  for (const button of fetchButtons) {
+  const exchangeForm = document.getElementById("exchange-form");
+  const exchangeStatus = document.getElementById("exchange-status");
+  exchangeForm.addEventListener("submit", event => {
+    event.preventDefault();
+    const query = document.getElementById("exchange-query").value.trim();
+    if (!query) { return; }
+    exchangeStatus.textContent = "Searching Anypoint Exchange…";
+    document.getElementById("exchange-results").hidden = true;
+    vscode.postMessage({ type: "searchExchange", query });
+  });
+  for (const button of connectorButtons) {
     button.addEventListener("click", () => {
-      const coordinate = button.dataset.fetchModel;
-      button.disabled = true;
-      status.textContent = `Fetching model for ${coordinate}…`;
-      vscode.postMessage({ type: "fetchModel", coordinate });
+      const adding = Boolean(button.dataset.addConnector);
+      const coordinate = button.dataset.addConnector ?? button.dataset.fetchModel;
+      for (const related of connectorButtons) {
+        if ((related.dataset.addConnector ?? related.dataset.fetchModel) === coordinate) {
+          related.disabled = true;
+        }
+      }
+      const targetStatus = button.closest("#exchange-results") ? exchangeStatus : status;
+      targetStatus.textContent = adding ? `Adding ${coordinate}…` : `Fetching model for ${coordinate}…`;
+      vscode.postMessage({ type: adding ? "addConnector" : "fetchModel", coordinate });
     });
   }
   window.addEventListener("message", ({ data }) => {
@@ -126,16 +142,19 @@ function modelPanelScript() {
       status.textContent = data.message;
     }
     if (data?.type === "fetchModelError") {
-      for (const button of fetchButtons) {
-        if (button.dataset.fetchModel === data.coordinate) { button.disabled = false; }
+      for (const button of connectorButtons) {
+        if ((button.dataset.addConnector ?? button.dataset.fetchModel) === data.coordinate) {
+          button.disabled = false;
+          const targetStatus = button.closest("#exchange-results") ? exchangeStatus : status;
+          targetStatus.textContent = data.message;
+        }
       }
-      status.textContent = data.message;
     }
   });
   filter();
 }
 
-function document(title, content, showHome = false) {
+function document(title, content, showHome, exchange) {
   const nonce = randomBytes(18).toString("base64");
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -165,6 +184,9 @@ function document(title, content, showHome = false) {
   details { border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); }
   .role, .coordinate { color: var(--vscode-descriptionForeground); }
   .coordinate button { margin-left: .65em; }
+  .exchange-result { padding: .65em .4em; border-bottom: 1px solid var(--vscode-panel-border); }
+  .exchange-result h3 { margin: 0; }
+  .exchange-actions { display: flex; flex-wrap: wrap; gap: .5em; align-items: center; }
   .role, .required { margin-left: .65em; font-size: .85em; }
   .required { color: var(--vscode-editorInfo-foreground); }
   .component { padding: .25em 0 1em .6em; }
@@ -184,6 +206,7 @@ function document(title, content, showHome = false) {
   <button type="button" id="model-nicknames">Connector nicknames</button>
 </div>
 <p id="model-status" role="status"></p>
+${exchangeSearch(exchange, showHome)}
 ${content}</main>
 <script nonce="${nonce}">(${modelPanelScript.toString()})();</script></body></html>`;
 }
@@ -198,7 +221,40 @@ function connectorAction(coordinate) {
     <button type="button" data-fetch-model="${escape(coordinate)}" aria-label="Fetch model for ${escape(coordinate)}">Fetch model</button></p>` : "";
 }
 
-function renderModel(project, model, selected, nicknames = [], missing = []) {
+function exchangeSearch({ query = "", results = [], declared = [], loading, error }, showHome) {
+  const installed = new Set(declared);
+  const artifact = coordinate => coordinate.slice(0, coordinate.lastIndexOf(":"));
+  const pinned = new Set(declared.map(artifact));
+  const entries = results.map(result => {
+    const coordinate = result.coordinate;
+    const description = String(result.description ?? "");
+    const metadata = [
+      result.minimum_mule_version && `Mule ${result.minimum_mule_version}+`,
+      result.status === "deprecated" && "Deprecated",
+    ].filter(Boolean).join(" · ");
+    return `<article class="exchange-result"><h3>${escape(result.name || coordinate)}</h3>
+      <p>${code(coordinate)}${metadata ? ` · ${escape(metadata)}` : ""}</p>
+      ${description ? `<p>${escape(description.length > 240 ? description.slice(0, 237) + "…" : description)}</p>` : ""}
+      <div class="exchange-actions">
+        <button type="button" data-fetch-model="${escape(coordinate)}">Download model</button>
+        ${installed.has(coordinate) ? "<span>In project</span>" :
+          `<button type="button" data-add-connector="${escape(coordinate)}">${pinned.has(artifact(coordinate)) ? "Update project pin" : "Add to project"}</button>`}
+      </div></article>`;
+  }).join("");
+  const status = loading ? "Searching Anypoint Exchange…" : error ||
+    (query && !results.length ? "No matching connectors on Anypoint Exchange." : "");
+  return `<details${query || !showHome ? " open" : ""}><summary>Find connectors in Anypoint Exchange</summary>
+    <form id="exchange-form" class="toolbar">
+      <label><input type="search" id="exchange-query" aria-label="Search Anypoint Exchange"
+        placeholder="Salesforce or composite" required maxlength="100" value="${escape(query)}"></label>
+      <button type="submit">Search Exchange</button>
+    </form>
+    <p id="exchange-status" role="status">${escape(status)}</p>
+    <div id="exchange-results">${entries}</div>
+  </details>`;
+}
+
+function renderModel(project, model, selected, nicknames = [], missing = [], exchange = {}) {
   if (selected) {
     const { component, rule } = selected;
     const module = model.modules[component.split(":")[0]];
@@ -212,7 +268,7 @@ function renderModel(project, model, selected, nicknames = [], missing = []) {
       <article data-model-entry="${escape(component)}">
         ${componentDetails(component, rule)}
         ${metadata ? `<details><summary>XML reference</summary><dl>${metadata}</dl></details>` : ""}
-      </article>`, true);
+      </article>`, true, exchange);
   }
   const modules = Object.entries(model.modules);
   const navigation = modules.map(([prefix], index) => `<a href="#connector-${index}">${escape(prefix)}</a>`).join("");
@@ -231,7 +287,7 @@ function renderModel(project, model, selected, nicknames = [], missing = []) {
     : "";
   return document(`${project} connector model`, `<h1>Connector model</h1><p>${escape(project)}</p>
     <nav aria-label="Connectors">${navigation}</nav>
-    ${uncached}<section><h2>Connector nicknames</h2>${nicknameList(nicknames)}</section>${sections}`);
+    ${uncached}<section><h2>Connector nicknames</h2>${nicknameList(nicknames)}</section>${sections}`, false, exchange);
 }
 
 function nicknameList(nicknames) {

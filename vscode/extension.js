@@ -118,6 +118,7 @@ async function activate(context) {
   const pending = new Map();
   const output = vscode.window.createOutputChannel("Mewl");
   const diagnosticFixes = new Map();
+  const connectorInstalls = new Set();
   runtime = createRuntime(context);
   async function ensureCli() {
     try {
@@ -436,6 +437,9 @@ async function activate(context) {
     let request = 0;
     let fetchable = new Set();
     const fetching = new Set();
+    let discovery = { query: "", results: [] };
+    let searchChild;
+    let searchRequest = 0;
     async function readDocs() {
       const model = await readModel(document, cancellation.token);
       if (!model) {
@@ -446,31 +450,82 @@ async function activate(context) {
       const declared = isSeq(dependencies) ? dependencies.items.map(dependencyCoordinate).filter(Boolean) : [];
       fetchable = new Set([...cached, ...declared]);
       const missing = [...new Set(declared)].filter(coordinate => !cached.has(coordinate));
+      const exchange = { ...discovery, declared };
       const rule = selection && componentRule(model, selection.component, parentRule(model, selection.ancestors));
       if (rule) {
-        return renderModel(project, model, { component: selection.component, rule });
+        return renderModel(project, model, { component: selection.component, rule }, [], [], exchange);
       }
       selection = undefined;
-      return renderModel(project, model, null, await readNicknames(document), missing);
+      return renderModel(project, model, null, await readNicknames(document), missing, exchange);
     }
 
-    async function fetchModel(coordinate) {
-      if (typeof coordinate !== "string" || validateCoordinate(coordinate) ||
-          !fetchable.has(coordinate) || fetching.has(coordinate)) {
+    function searchExchange(input) {
+      const query = typeof input === "string" ? input.trim() : "";
+      if (!query || query.length > 100) { return; }
+      const generation = ++searchRequest;
+      searchChild?.kill();
+      discovery = { query, results: [], loading: true };
+      searchChild = cli(document, ["search", "--json", "--limit", "20", "--", query], undefined,
+        (error, stdout, stderr) => {
+          if (generation !== searchRequest || cancellation.token.isCancellationRequested) { return; }
+          searchChild = undefined;
+          try {
+            if (error) { throw new Error(stderr.trim() || error.message); }
+            const results = JSON.parse(stdout);
+            if (!Array.isArray(results)) { throw new Error("Invalid connector search response"); }
+            discovery = { query, results: results.filter(result =>
+              typeof result?.coordinate === "string" && !validateCoordinate(result.coordinate)) };
+          } catch (failure) {
+            output.appendLine("Exchange search: " + failure.message);
+            discovery = { query, results: [], error: "Couldn’t search Exchange. See the Mewl output channel." };
+            if (error?.code === "ENOENT") { void showCliUnavailable(document.uri); }
+          }
+          void reload();
+        }, 20000);
+    }
+
+    async function fetchModel(coordinate, addToProject = false) {
+      if (typeof coordinate !== "string" || validateCoordinate(coordinate) || fetching.has(coordinate)) {
+        return;
+      }
+      const found = discovery.results.some(result => result.coordinate === coordinate);
+      if (!found && (addToProject || !fetchable.has(coordinate))) { return; }
+      function reportFailure(message) {
+        if (!cancellation.token.isCancellationRequested) {
+          void panel.webview.postMessage({ type: "fetchModelError", coordinate, message });
+        }
+      }
+      const folder = projectFor(document.fileName) ?? path.dirname(document.fileName);
+      if (addToProject && connectorInstalls.has(folder)) {
+        reportFailure("Another connector is being added to this project. Try again when it finishes.");
         return;
       }
       fetching.add(coordinate);
+      if (addToProject) { connectorInstalls.add(folder); }
       try {
-        const folder = projectFor(document.fileName) ?? path.dirname(document.fileName);
-        const ok = await runProjectCommand("Fetching connector model", ["install", "--cache-only", "--", coordinate], document, folder);
+        if (addToProject && document.isClosed) {
+          document = await vscode.workspace.openTextDocument(document.uri);
+        }
+        if (addToProject && (!isApplication(document) || (document.isDirty && !await document.save()))) {
+          reportFailure("Save the Mewl application before adding the connector.");
+          return;
+        }
+        const args = addToProject ? ["install", "--file", document.fileName] : ["install", "--cache-only"];
+        const ok = await runProjectCommand(addToProject ? "Adding connector to project" : "Fetching connector model",
+          [...args, "--", coordinate], document, folder);
         if (ok) {
           refresh();
-          void vscode.window.showInformationMessage(`Connector model ready for ${coordinate}.`);
-        } else if (!cancellation.token.isCancellationRequested) {
-          void panel.webview.postMessage({ type: "fetchModelError", coordinate, message: "Couldn’t fetch the model. See the Mewl output channel." });
+          void vscode.window.showInformationMessage(addToProject
+            ? `Installed ${coordinate} in ${project}.` : `Connector model ready for ${coordinate}.`);
+        } else {
+          reportFailure("Couldn’t install the connector. See the Mewl output channel.");
         }
+      } catch (error) {
+        output.appendLine("Connector install: " + error.message);
+        reportFailure("Couldn’t open the application. See the Mewl output channel.");
       } finally {
         fetching.delete(coordinate);
+        if (addToProject) { connectorInstalls.delete(folder); }
       }
     }
 
@@ -513,6 +568,10 @@ async function activate(context) {
           await manageNicknames(document);
         } else if (message?.type === "fetchModel") {
           await fetchModel(message.coordinate);
+        } else if (message?.type === "searchExchange") {
+          searchExchange(message.query);
+        } else if (message?.type === "addConnector") {
+          await fetchModel(message.coordinate, true);
         } else if (message?.type === "home") {
           selection = undefined;
           await reload();
@@ -522,6 +581,7 @@ async function activate(context) {
       });
       panel.onDidDispose(() => {
         openModelPanels.delete(reload);
+        searchChild?.kill();
         cancellation.cancel();
         cancellation.dispose();
         subscription.dispose();
