@@ -32,7 +32,7 @@ Open the Command Palette and type `Mewl`. You can also type `>Mewl` in Quick Ope
 
 Right-click a folder in the Explorer to validate, generate, or check all Mewl projects inside it. These commands use the active application when invoked from the palette with a Mewl app open. Folder commands require a CLI build that supports directory arguments.
 
-Press **Ctrl+Space** for suggestions. Hover over a config for a connection example and a link to its model docs. The book icon opens **Connector Explorer**. Use **Home** to return from a component or cached model to the project overview.
+Press **Ctrl+Space** for suggestions. Hover over a config for a connection example and a link to its model docs. The book icon opens **Connector Explorer**. Pick a project connector or cached version on the left to see its details on the right. In a narrow editor, details appear below the list. Use **Home** to return from a component or cached model to the project connectors.
 
 Search namespaces, components, or parameters from the sticky toolbar. Open a namespace to see its configurations, sources, processors, and nested components. The copy buttons copy a Mewl syntax skeleton or an exact Maven coordinate. Cached models are grouped by connector, and expanded rows stay open when you refresh.
 

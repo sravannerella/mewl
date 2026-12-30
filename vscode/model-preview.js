@@ -4,6 +4,13 @@ const path = require("node:path");
 const { stringify } = require("yaml");
 const authoring = require("./mewl-schema.json");
 const styles = readFileSync(path.join(__dirname, "connector-explorer.css"), "utf8");
+const codiconSheet = require.resolve("@vscode/codicons/dist/codicon.css");
+const codiconFont = readFileSync(path.join(path.dirname(codiconSheet), "codicon.ttf")).toString("base64");
+// Keep icons independent of how VS Code resolves resources inside the webview.
+const codiconStyles = readFileSync(codiconSheet, "utf8").replace(
+  /url\(["']?\.\/codicon\.ttf[^)]*\)/,
+  `url("data:font/ttf;base64,${codiconFont}")`,
+);
 
 const htmlEntities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const escape = value => String(value).replace(/[&<>"']/g, char => htmlEntities[char]);
@@ -105,7 +112,10 @@ function modelPanelScript() {
   }));
   const sections = Array.from(document.querySelectorAll("[data-model-section]"));
   const groups = Array.from(document.querySelectorAll("[data-role-group]"));
-  const navigation = Array.from(document.querySelectorAll("[data-namespace-link]"));
+  const detailPane = document.getElementById("explorer-detail");
+  const panes = new Map(Array.from(detailPane.querySelectorAll("[data-pane]"), pane => [pane.dataset.pane, pane]));
+  const navigation = Array.from(document.querySelectorAll("[data-pane-link]"));
+  const cachedVersions = Array.from(document.querySelectorAll("#cached-models [data-view-cached-model]"));
   const cacheFilter = document.getElementById("cache-filter");
   const cacheGroups = Array.from(document.querySelectorAll("[data-cache-group]"));
   const nicknames = Array.from(document.querySelectorAll("[data-nickname]"));
@@ -115,13 +125,31 @@ function modelPanelScript() {
   }));
   const saved = vscode.getState();
   const expanded = saved?.expanded ?? {};
+  const sameScope = saved?.scope === search.dataset.scope;
+  let preferredPane = sameScope && panes.has(saved.pane) ? saved.pane : detailPane.dataset.initialPane;
   search.value = saved?.scope === search.dataset.scope ? saved.search ?? "" : "";
   if (cacheFilter) { cacheFilter.value = saved?.cacheSearch ?? ""; }
 
   const words = value => (value ?? "").toLowerCase().trim().split(/\s+/).filter(Boolean);
   const matches = (text, terms) => terms.every(term => text.includes(term));
   function saveState() {
-    vscode.setState({ search: search.value, scope: search.dataset.scope, cacheSearch: cacheFilter?.value ?? saved?.cacheSearch, expanded });
+    vscode.setState({ search: search.value, scope: search.dataset.scope, pane: preferredPane,
+      cacheSearch: cacheFilter?.value ?? saved?.cacheSearch, expanded });
+  }
+
+  function showPane(name) {
+    for (const [key, pane] of panes) { pane.hidden = key !== name; }
+    for (const link of navigation) {
+      if (link.dataset.paneLink === name) { link.setAttribute("aria-current", "true"); }
+      else { link.removeAttribute("aria-current"); }
+    }
+    for (const button of cachedVersions) {
+      if (name === "cached" && button.dataset.viewCachedModel === search.dataset.scope) {
+        button.setAttribute("aria-current", "true");
+      } else {
+        button.removeAttribute("aria-current");
+      }
+    }
   }
 
   function filter() {
@@ -149,13 +177,19 @@ function modelPanelScript() {
       nickname.hidden = !matches((nickname.dataset.nickname + " " + nickname.textContent).toLowerCase(), terms);
       if (!nickname.hidden) { found++; }
     }
+    const docsMatch = pane => pane.querySelector("[data-model-entry]:not([hidden])");
     for (const link of navigation) {
-      const target = document.getElementById(link.hash.slice(1));
-      link.hidden = target?.hidden ?? false;
+      link.hidden = terms.length > 0 && link.dataset.paneLink.startsWith("namespace:") &&
+        !docsMatch(panes.get(link.dataset.paneLink));
     }
+    const preferred = panes.get(preferredPane);
+    const matchingPane = terms.length && preferred.hasAttribute("data-docs-pane") && !docsMatch(preferred)
+      ? [...panes].find(([, pane]) => pane.hasAttribute("data-docs-pane") && docsMatch(pane))?.[0]
+      : preferredPane;
+    showPane(matchingPane ?? "no-results");
     for (const { element, key, defaultOpen } of details) {
       const searching = element.hasAttribute("data-cache-group") ? cacheTerms.length : terms.length;
-      element.open = (key !== "exchange" && searching > 0 && !element.closest("[hidden]")) ||
+      element.open = (searching > 0 && !element.closest("[hidden]")) ||
         (expanded[key] ?? defaultOpen);
     }
     status.textContent = terms.length
@@ -166,6 +200,15 @@ function modelPanelScript() {
 
   search.addEventListener("input", filter);
   cacheFilter?.addEventListener("input", filter);
+  function selectPane(name) {
+    preferredPane = name;
+    filter();
+    detailPane.scrollTop = 0;
+    if (window.matchMedia("(max-width: 560px)").matches) {
+      detailPane.focus({ preventScroll: true });
+      detailPane.scrollIntoView({ block: "start" });
+    }
+  }
   for (const { element, key } of details) {
     element.querySelector(":scope > summary")?.addEventListener("click", event => {
       event.preventDefault();
@@ -175,14 +218,7 @@ function modelPanelScript() {
     });
   }
   for (const link of navigation) {
-    link.addEventListener("click", () => {
-      const target = document.getElementById(link.hash.slice(1));
-      if (target) {
-        target.open = true;
-        expanded[target.dataset.expansion] = true;
-        saveState();
-      }
-    });
+    link.addEventListener("click", () => selectPane(link.dataset.paneLink));
   }
   refresh.addEventListener("click", () => {
     refresh.disabled = true;
@@ -207,7 +243,13 @@ function modelPanelScript() {
   }
   for (const button of document.querySelectorAll("[data-view-cached-model]")) {
     button.addEventListener("click", () => {
-      vscode.postMessage({ type: "viewCachedModel", coordinate: button.dataset.viewCachedModel });
+      const coordinate = button.dataset.viewCachedModel;
+      if (coordinate === search.dataset.scope && panes.has("cached")) {
+        search.value = "";
+        selectPane("cached");
+      } else {
+        vscode.postMessage({ type: "viewCachedModel", coordinate });
+      }
     });
   }
   const exchangeForm = document.getElementById("exchange-form");
@@ -255,26 +297,24 @@ function modelPanelScript() {
   filter();
 }
 
-function document(title, content, showHome, exchange) {
+function document(title, content, scope) {
   const nonce = randomBytes(18).toString("base64");
-  const { codicon = "", source = "" } = exchange.assets ?? {};
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}' ${escape(source)}; font-src ${escape(source || "'none'")}; script-src 'nonce-${nonce}'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; font-src data:; script-src 'nonce-${nonce}'">
 <title>${escape(title)}</title>
-${codicon ? `<link rel="stylesheet" href="${escape(codicon)}">` : ""}
-<style nonce="${nonce}">${styles}</style></head><body><main>
+<style nonce="${nonce}">${codiconStyles}\n${styles}</style></head><body><main>
 <header class="explorer-toolbar">
   <div class="explorer-title">
     <h1>${icon("book")} Connector Explorer</h1>
     <div class="toolbar-actions">
-      ${showHome ? iconButton("home", "Explorer home", 'id="model-home"') : ""}
+      ${scope !== "project" ? iconButton("home", "Explorer home", 'id="model-home"') : ""}
       ${iconButton("refresh", "Refresh model", 'id="model-refresh"')}
       ${iconButton("settings-gear", "Mewl settings", 'id="model-settings"')}
     </div>
   </div>
   <p class="subtitle">${escape(title)}</p>
-  <label class="search-input">${icon("search")}<input type="search" id="model-search" data-scope="${escape(exchange.cachedView ?? "project")}"
+  <label class="search-input">${icon("search")}<input type="search" id="model-search" data-scope="${escape(scope)}"
     aria-label="Search model docs" placeholder="Search components, connectors, parameters…"></label>
   <p id="model-status" role="status"></p>
 </header>
@@ -326,8 +366,8 @@ function exchangeSearch({ query = "", results = [], declared = [], cachedModels 
   }).join("");
   const status = loading ? "Searching Anypoint Exchange…" : error ||
     (query && !results.length ? "No matching connectors on Anypoint Exchange." : "");
-  return `<details class="exchange" data-expansion="exchange"${query ? " open" : ""}>
-    <summary class="section-summary">${icon("search")} Anypoint Exchange</summary>
+  return `<section class="exchange">
+    <div class="section-title"><h2>${icon("search")} Anypoint Exchange</h2></div>
     <form id="exchange-form" class="toolbar">
       <label class="search-input">${icon("search")}<input type="search" id="exchange-query" aria-label="Search Anypoint Exchange"
         placeholder="Salesforce or composite" required maxlength="100" value="${escape(query)}"></label>
@@ -335,7 +375,7 @@ function exchangeSearch({ query = "", results = [], declared = [], cachedModels 
     </form>
     <p id="exchange-status" role="status">${escape(status)}</p>
     <div id="exchange-results">${entries}</div>
-  </details>`;
+  </section>`;
 }
 
 function componentRow(prefix, name, rule, scope) {
@@ -350,7 +390,7 @@ function componentRow(prefix, name, rule, scope) {
   </div>`;
 }
 
-function namespaceSection(prefix, module, index, cachedView) {
+function namespaceSection(prefix, module, cachedView) {
   const components = Object.entries(module.components);
   const scope = cachedView ?? "project";
   const groups = roleGroups.map(([role, label, glyph]) => {
@@ -361,13 +401,12 @@ function namespaceSection(prefix, module, index, cachedView) {
       ${entries.map(([name, rule]) => componentRow(prefix, name, rule, scope)).join("")}
     </section>`;
   }).join("");
-  return `<details class="namespace-doc" id="connector-${index}" data-model-section
-    data-expansion="${escape(`${scope}:namespace:${prefix}`)}"${cachedView ? " open" : ""}>
-    <summary class="section-summary">${namespaceIcon(prefix)} ${escape(namespaceLabel(prefix))}
-      <span class="count">${components.length}</span></summary>
-    <div class="namespace-body"><p class="small">Namespace ${code(prefix)}</p>
+  return `<section class="namespace-doc" data-model-section>
+    <div class="section-title"><h2>${namespaceIcon(prefix)} ${escape(namespaceLabel(prefix))}</h2>
+      <span class="count">${components.length} components</span></div>
+    <div class="namespace-body"><p class="small">Namespace ${code(prefix)}${cachedView ? ` · ${escape(cachedView.split(":").at(-1))}` : ""}</p>
       ${connectorAction(modelCoordinate(module))}${groups}</div>
-  </details>`;
+  </section>`;
 }
 
 function cacheLibrary(entries) {
@@ -392,10 +431,11 @@ function cacheLibrary(entries) {
       const label = namespaceLabel(prefix);
       const rows = versions.sort((a, b) => versionOrder.compare(b.coordinate.split(":")[2], a.coordinate.split(":")[2]))
         .map(({ coordinate }) => {
-          const [, artifact, version] = coordinate.split(":");
-          return `<div class="row" data-cache-entry="${escape(coordinate)}">${icon("package")}
-            <span class="row-label"><span class="row-title">${escape(version)}</span><span class="row-description">${escape(artifact)}</span></span>
-            <span class="row-actions">${copyButton(coordinate, "Copy Maven coordinate")}${viewCachedModel(coordinate)}</span></div>`;
+          const version = coordinate.split(":").at(-1);
+          return `<div class="row" data-cache-entry="${escape(coordinate)}">
+            <button type="button" class="connector-link" data-view-cached-model="${escape(coordinate)}"
+              aria-label="View model for ${escape(coordinate)}">${icon("package")} ${escape(version)}</button>
+            ${copyButton(coordinate, "Copy Maven coordinate")}</div>`;
         }).join("");
       return `<details data-cache-group="${escape(label + " " + family)}" data-expansion="${escape("cache:" + family)}">
         <summary class="section-summary">${namespaceIcon(prefix)} ${escape(label)}
@@ -405,8 +445,22 @@ function cacheLibrary(entries) {
 }
 
 function renderModel(project, model, selected, nicknames = [], missing = [], exchange = {}) {
-  const title = exchange.cachedView ? "Cached connector model" : `${project}.mewl · Connector model`;
-  const discovery = exchangeSearch(exchange);
+  const title = `${project}.mewl · Connector model`;
+  const scope = exchange.cachedView ?? (selected ? `component:${selected.component}` : "project");
+  const modules = Object.entries(model.modules);
+  const primaryModule = modules.find(([, module]) => modelCoordinate(module)) ?? modules[0];
+  const initial = exchange.cachedModule ? "cached" : selected ? "component" :
+    primaryModule ? `namespace:${primaryModule[0]}` : "exchange";
+  const pane = (key, content, docs = false) => `<section data-pane="${escape(key)}"${docs ? " data-docs-pane" : ""}
+    ${key === initial ? "" : " hidden"}>${content}</section>`;
+  const link = (key, glyph, label, count) => `<button type="button" class="connector-link" data-pane-link="${escape(key)}"
+    ${key === initial ? ' aria-current="true"' : ""}>${glyph}<span>${escape(label)}</span>
+    ${count == null ? "" : `<span class="count">${count}</span>`}</button>`;
+  const navigation = modules.map(([prefix]) =>
+    link(`namespace:${prefix}`, namespaceIcon(prefix), namespaceLabel(prefix))).join("");
+  const sections = modules.map(([prefix, module]) =>
+    pane(`namespace:${prefix}`, namespaceSection(prefix, module), true)).join("");
+  let focused = "";
   if (selected) {
     const { component, rule } = selected;
     const module = model.modules[component.split(":")[0]];
@@ -415,7 +469,7 @@ function renderModel(project, model, selected, nicknames = [], missing = [], exc
       ["Namespace", module?.namespace],
       ["XML schema", module?.schema],
     ].filter(([, value]) => value).map(([label, value]) => `<dt>${label}</dt><dd>${code(value)}</dd>`).join("");
-    return document(title, `${discovery}<section class="explorer-section"><div class="section-title">
+    focused = pane("component", `<div class="section-title">
       <h2>${namespaceIcon(component.split(":")[0])}${code(component)}</h2>
       ${copyButton(componentSyntax(component, rule), "Copy Mewl syntax")}</div>
       <p class="muted">${escape(roles[rule.role] ?? rule.role)}</p>
@@ -423,30 +477,35 @@ function renderModel(project, model, selected, nicknames = [], missing = [], exc
       <article data-model-entry="${escape(component)}">
         ${componentDetails(component, rule)}
         ${metadata ? `<details><summary>XML reference</summary><dl>${metadata}</dl></details>` : ""}
-      </article></section>`, true, exchange);
+      </article>`, true);
   }
-  const modules = Object.entries(model.modules);
-  const navigation = modules.map(([prefix], index) => `<a data-namespace-link href="#connector-${index}">
-    ${namespaceIcon(prefix)}${escape(namespaceLabel(prefix))}</a>`).join("");
-  const sections = modules.map(([prefix, module], index) => namespaceSection(prefix, module, index, exchange.cachedView)).join("");
   const uncached = missing.length
-    ? `<section class="explorer-section"><h2>Uncached connector models</h2>${missing.map(coordinate =>
+    ? pane("uncached", `<h2>Uncached connector models</h2>${missing.map(coordinate =>
       `<div class="row coordinate"><span class="row-label">${code(coordinate)}</span>
-        <button type="button" data-fetch-model="${escape(coordinate)}">Fetch model</button></div>`).join("")}</section>`
+        <button type="button" data-fetch-model="${escape(coordinate)}">Fetch model</button></div>`).join("")}`)
     : "";
-  if (exchange.cachedView) {
-    return document(title, `${discovery}<section class="explorer-section">${sections}</section>`, true, exchange);
-  }
-  const library = exchange.cachedModels ?? [];
-  const counts = [["package", modules.length, "Namespaces"], ["database", library.length, "Cached models"],
-    ["tag", nicknames?.length ?? 0, "Nicknames"]];
-  const stats = `<div class="stats">${counts.map(([glyph, count, label]) =>
-    `<span class="stat">${icon(glyph)}<strong>${count}</strong> ${label}</span>`).join("")}</div>`;
-  const namespaces = navigation ? `<section class="explorer-section">
-    <h2>${icon("package")} Connector namespaces</h2>
-    <nav class="namespace-links" aria-label="Connector namespaces">${navigation}</nav></section>` : "";
-  return document(title, `${stats}${discovery}${namespaces}${nicknameList(nicknames)}${uncached}
-    ${cacheLibrary(library)}${sections ? `<section class="explorer-section">${sections}</section>` : ""}`, false, exchange);
+  const cached = exchange.cachedModule
+    ? pane("cached", namespaceSection(...exchange.cachedModule, exchange.cachedView), true)
+    : "";
+  return document(title, `<div class="explorer-layout">
+    <aside class="explorer-sidebar" aria-label="Connectors">
+      <nav aria-label="Connector tools">
+        ${link("exchange", icon("search"), "Anypoint Exchange")}
+        ${link("nicknames", icon("tag"), "Connector nicknames", nicknames?.length)}
+        ${missing.length ? link("uncached", icon("cloud-download"), "Uncached models", missing.length) : ""}
+        ${selected ? link("component", icon("book"), selected.component) : ""}
+      </nav>
+      ${navigation ? `<nav class="explorer-section" aria-label="Project connectors">
+        <h2>${icon("package")} Project connectors</h2>${navigation}</nav>` : ""}
+      ${cacheLibrary(exchange.cachedModels ?? [])}
+    </aside>
+    <div class="explorer-detail" id="explorer-detail" role="region" aria-label="Connector details"
+      tabindex="-1" data-initial-pane="${escape(initial)}">
+      ${sections}${cached}${focused}${pane("exchange", exchangeSearch(exchange))}
+      ${pane("nicknames", nicknameList(nicknames))}${uncached}
+      ${pane("no-results", '<p class="muted">No matching components. Check the connector list for cached versions.</p>')}
+    </div>
+  </div>`, scope);
 }
 
 function nicknameList(nicknames) {

@@ -460,9 +460,11 @@ async function activate(context) {
 
     async function readDocs() {
       const coordinate = cachedSelection;
-      const [model, cachedModels] = await Promise.all([
-        readModel(document, cancellation.token, coordinate),
+      const [model, cachedModel, cachedModels, nicknames] = await Promise.all([
+        readModel(document, cancellation.token),
+        coordinate ? readModel(document, cancellation.token, coordinate) : null,
         readInventory(),
+        readNicknames(document),
       ]);
       if (!model) {
         return null;
@@ -471,24 +473,23 @@ async function activate(context) {
       const dependencies = parseDocument(document.getText()).get("dependencies", true);
       const declared = isSeq(dependencies) ? dependencies.items.map(dependencyCoordinate).filter(Boolean) : [];
       const exchange = { ...discovery, declared, cachedModels };
-      if (coordinate) {
-        const module = Object.entries(model.modules).find(([, entry]) => modelCoordinate(entry) === coordinate);
-        if (!module) { throw new Error(`Cached model unavailable for ${coordinate}`); }
-        fetchable = new Set([coordinate]);
-        return assets => renderModel(project, { modules: Object.fromEntries([module]) }, null, [], [],
-          { ...exchange, cachedView: coordinate, assets });
-      }
       const cached = new Set(Object.values(model.modules).map(modelCoordinate).filter(Boolean));
       fetchable = new Set([...cached, ...declared]);
       const missing = [...new Set(declared)].filter(coordinate => !cached.has(coordinate));
+      if (coordinate) {
+        const module = Object.entries(cachedModel?.modules ?? {}).find(([, entry]) => modelCoordinate(entry) === coordinate);
+        if (!module) { throw new Error(`Cached model unavailable for ${coordinate}`); }
+        fetchable.add(coordinate);
+        return renderModel(project, model, null, nicknames, missing,
+          { ...exchange, cachedView: coordinate, cachedModule: module });
+      }
       const rule = selection && componentRule(model, selection.component, parentRule(model, selection.ancestors));
       if (rule) {
         const component = selection.component;
-        return assets => renderModel(project, model, { component, rule }, [], [], { ...exchange, assets });
+        return renderModel(project, model, { component, rule }, nicknames, missing, exchange);
       }
       selection = undefined;
-      const nicknames = await readNicknames(document);
-      return assets => renderModel(project, model, null, nicknames, missing, { ...exchange, assets });
+      return renderModel(project, model, null, nicknames, missing, exchange);
     }
 
     function searchExchange(input) {
@@ -583,18 +584,10 @@ async function activate(context) {
       }
       if (docs) {
         panel.title = selection?.component ?? "Connector Explorer";
-        panel.webview.html = docs(explorerAssets());
+        panel.webview.html = docs;
       } else {
         panel.webview.postMessage({ type: "refreshError", message: "Couldn’t reload the model. Install dependencies and try again." });
       }
-    }
-
-    const codiconDirectory = context.asAbsolutePath(path.join("node_modules", "@vscode", "codicons", "dist"));
-    function explorerAssets() {
-      return {
-        source: panel.webview.cspSource,
-        codicon: panel.webview.asWebviewUri(vscode.Uri.file(path.join(codiconDirectory, "codicon.css"))).toString(),
-      };
     }
 
     try {
@@ -606,8 +599,8 @@ async function activate(context) {
       }
       panel = vscode.window.createWebviewPanel("mewl.connectorModel", selection?.component ?? "Connector Explorer",
         { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
-        { enableFindWidget: true, enableScripts: true, localResourceRoots: [vscode.Uri.file(codiconDirectory)] });
-      panel.webview.html = docs(explorerAssets());
+        { enableFindWidget: true, enableScripts: true, localResourceRoots: [] });
+      panel.webview.html = docs;
       openModelPanels.add(reload);
       const subscription = panel.webview.onDidReceiveMessage(async message => {
         if (message?.type === "nicknames") {
