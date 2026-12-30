@@ -34,6 +34,8 @@ Right-click a folder in the Explorer to validate, generate, or check all Mewl pr
 
 Press **Ctrl+Space** for suggestions. Hover over a config for a connection example and a link to its model docs. The book icon opens **Connector Explorer**. Pick a project connector or cached version on the left to see its details on the right. In a narrow editor, details appear below the list. Use **Home** to return from a component or cached model to the project connectors.
 
+If you run the extension from source in an **Extension Development Host**, run `npm ci` from the repository’s `vscode/` directory and restart the host after pulling changes. This installs the extension’s Node dependencies. If a command still reports “command not found,” look for a Mewl activation error under **Developer: Show Logs… → Extension Host**.
+
 Search namespaces, components, or parameters from the sticky toolbar. Open a namespace to see its configurations, sources, processors, and nested components. The copy buttons copy a Mewl syntax skeleton or an exact Maven coordinate. Cached models are grouped by connector, and expanded rows stay open when you refresh.
 
 Choose **Fetch model** beside a connector version to cache that exact model. Declared Maven coordinates appear under **Uncached connector models** until their models are available. Later installs reuse models from the same Mewl SQLite cache.

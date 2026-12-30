@@ -4,13 +4,25 @@ const path = require("node:path");
 const { stringify } = require("yaml");
 const authoring = require("./mewl-schema.json");
 const styles = readFileSync(path.join(__dirname, "connector-explorer.css"), "utf8");
-const codiconSheet = require.resolve("@vscode/codicons/dist/codicon.css");
-const codiconFont = readFileSync(path.join(path.dirname(codiconSheet), "codicon.ttf")).toString("base64");
-// Keep icons independent of how VS Code resolves resources inside the webview.
-const codiconStyles = readFileSync(codiconSheet, "utf8").replace(
-  /url\(["']?\.\/codicon\.ttf[^)]*\)/,
-  `url("data:font/ttf;base64,${codiconFont}")`,
-);
+let codiconStyles;
+
+function loadCodicons() {
+  if (codiconStyles !== undefined) { return codiconStyles; }
+  try {
+    const stylesheet = require.resolve("@vscode/codicons/dist/codicon.css");
+    const font = readFileSync(path.join(path.dirname(stylesheet), "codicon.ttf")).toString("base64");
+    // Embed the font so VS Code's webview does not have to resolve a resource URL.
+    codiconStyles = readFileSync(stylesheet, "utf8").replace(
+      /url\(["']?\.\/codicon\.ttf[^)]*\)/,
+      `url("data:font/ttf;base64,${font}")`,
+    );
+  } catch (error) {
+    // Development checkouts can be missing the icons even when the CLI and editor work.
+    if (error.code !== "MODULE_NOT_FOUND" && error.code !== "ENOENT") { throw error; }
+    codiconStyles = "";
+  }
+  return codiconStyles;
+}
 
 const htmlEntities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const escape = value => String(value).replace(/[&<>"']/g, char => htmlEntities[char]);
@@ -37,7 +49,9 @@ const namespaceIcon = namespace => icon(namespaceLabels[namespace]?.[1] ?? "pack
 const versionOrder = new Intl.Collator("en", { numeric: true });
 
 function iconButton(glyph, label, attributes) {
-  return `<button type="button" class="icon-button" title="${escape(label)}" aria-label="${escape(label)}" ${attributes}>${icon(glyph)}</button>`;
+  const shortLabel = glyph === "copy" ? "Copy" : label;
+  return `<button type="button" class="icon-button" title="${escape(label)}" aria-label="${escape(label)}" ${attributes}>
+    ${icon(glyph)}<span class="icon-label" aria-hidden="true">${escape(shortLabel)}</span></button>`;
 }
 
 function copyButton(text, label) {
@@ -299,11 +313,12 @@ function modelPanelScript() {
 
 function document(title, content, scope) {
   const nonce = randomBytes(18).toString("base64");
+  const icons = loadCodicons();
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; font-src data:; script-src 'nonce-${nonce}'">
 <title>${escape(title)}</title>
-<style nonce="${nonce}">${codiconStyles}\n${styles}</style></head><body><main>
+<style nonce="${nonce}">${icons}\n${styles}</style></head><body${icons ? "" : ' class="without-codicons"'}><main>
 <header class="explorer-toolbar">
   <div class="explorer-title">
     <h1>${icon("book")} Connector Explorer</h1>

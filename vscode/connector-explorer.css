@@ -78,6 +78,12 @@ button:focus-visible, summary:focus-visible, a:focus-visible { outline: 1px soli
   color: var(--vscode-icon-foreground, currentColor);
 }
 .icon-button:hover { background: var(--vscode-toolbar-hoverBackground, var(--hover)); }
+.icon-label { display: none; }
+.without-codicons .icon-label { display: inline; }
+.without-codicons .icon-button { display: inline-block; width: auto; height: auto; padding: 3px 6px; }
+.without-codicons .component-row > details > summary { padding-right: 52px; }
+.without-codicons summary::before { font: inherit; content: "▸"; }
+.without-codicons details[open] > summary::before { content: "▾"; }
 #model-status:not(:empty), #exchange-status:not(:empty) { margin-top: 4px; color: var(--muted); }
 .explorer-layout {
   display: grid;
@@ -166,6 +172,7 @@ dt { font-weight: 600; }
 dd { margin-left: 0; margin-bottom: 4px; }
 
 @media (max-width: 560px) {
+  .without-codicons .explorer-title { flex-wrap: wrap; }
   .explorer-layout { grid-template-columns: minmax(0, 1fr); }
   .explorer-sidebar { max-height: min(40vh, 300px); overflow-y: auto; padding: 0 3px 6px 0; }
   .explorer-detail { border-left: 0; border-top: 1px solid var(--line); padding: 10px 0 0; }
