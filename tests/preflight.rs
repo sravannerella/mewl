@@ -69,6 +69,103 @@ fn diagnostics(output: Output) -> Value {
 }
 
 #[test]
+fn new_applications_pin_http_1_12_3_and_existing_pins_survive_init() {
+    let project = Project::new();
+    project.ok(&[".", "--name", "starter", "--output", "plain"]);
+    project.ok(&[".", "--name", "starter-api", "--output", "api", "--with-api", "OAS"]);
+    for path in ["plain/starter.mewl", "api/starter-api.mewl"] {
+        let source = fs::read_to_string(project.path(path)).unwrap();
+        assert!(source.contains("org.mule.connectors:mule-http-connector:1.12.3"));
+    }
+    let plain = "plain/starter.mewl";
+    let source = fs::read_to_string(project.path(plain)).unwrap().replace(
+        "org.mule.connectors:mule-http-connector:1.12.3",
+        "org.mule.connectors:mule-http-connector:1.10.3",
+    );
+    project.write(plain, &source);
+    project.ok(&[".", "--output", "plain"]);
+    assert_eq!(fs::read_to_string(project.path(plain)).unwrap(), source);
+}
+
+#[test]
+fn cache_only_and_later_project_install_reuse_a_model_without_maven() {
+    let project = Project::new();
+    project.model("cached", "mule-cached-connector", json!({"ping":{"role":"processor"}}));
+    let coordinate = "com.example:mule-cached-connector:1.0.0";
+    let result = project.ok(&["install", "--cache-only", "--", coordinate]);
+    assert!(String::from_utf8_lossy(&result.stdout).contains("Reused cached model"));
+    project.write("demo.mewl", format!("{APP}dependencies: [{coordinate}]\n"));
+    project.ok(&["install", "demo.mewl"]);
+    let pom = fs::read_to_string(project.path("pom.xml")).unwrap();
+    assert!(pom.contains("<artifactId>mule-cached-connector</artifactId>"));
+}
+
+#[test]
+fn folder_validation_reports_each_application_and_skips_auxiliary_files() {
+    let project = Project::new();
+    project.write("apps/good/main.mewl", APP);
+    project.write("apps/nested/bad/main.mewl", "name: [");
+    for path in [
+        "apps/good/main.tests.mewl",
+        "apps/target/copied.mewl",
+        "apps/.git/copied.mewl",
+        "apps/node_modules/copied.mewl",
+    ] {
+        project.write(path, "name: [");
+    }
+    project.write("apps/good/error.mewl", "fileName: common/error.xml\nflows: []\n");
+    project.write("apps/good/backup.mewl", "format: mewl-roundtrip-v1\n");
+    let output = project.run(&["validate", "apps", "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let apps = report["applications"].as_array().unwrap();
+    assert_eq!(apps.len(), 2);
+    assert_eq!(apps[0]["diagnostics"], json!([]));
+    assert_eq!(apps[1]["diagnostics"][0]["code"], "invalid-yaml");
+}
+
+#[test]
+fn folder_generation_previews_and_writes_each_project_in_place() {
+    let project = Project::new();
+    project.write("apps/one/one.mewl", APP);
+    project.write("apps/nested/two/two.mewl", "name: [");
+
+    let failed = project.run(&["generate", "apps"]);
+    assert!(!failed.status.success());
+    assert!(!project.path("apps/one/pom.xml").exists());
+
+    project.write("apps/nested/two/two.mewl", APP);
+    let preview = project.ok(&["generate", "apps", "--dry-run", "--json"]);
+    let changes: Vec<Value> = serde_json::from_slice(&preview.stdout).unwrap();
+    for app in ["apps/one", "apps/nested/two"] {
+        let pom = Path::new(app).join("pom.xml");
+        assert!(changes.iter().any(|change| Path::new(change["path"].as_str().unwrap()).ends_with(&pom)));
+        assert!(!project.path(app).join("pom.xml").exists());
+    }
+    project.ok(&["generate", "apps"]);
+    assert!(project.path("apps/one/pom.xml").is_file());
+    assert!(project.path("apps/nested/two/pom.xml").is_file());
+}
+
+#[test]
+fn folder_check_continues_after_an_invalid_project_policy() {
+    let project = Project::new();
+    project.write("apps/first/main.mewl", APP);
+    project.write("apps/second/main.mewl", APP);
+    project.write("apps/first/.mewl/api-checks.yaml", "exchange: [");
+    project.write("apps/second/.mewl/api-checks.yaml", "exchange: false\napplication_rules:\n  - id: demo-logger\n    message: Include a logger\n    require_components: [logger]\n");
+    let output = project.run(&["check", "apps", "--json"]);
+    assert_eq!(output.status.code(), Some(2));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let projects = report["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 2);
+    assert_eq!(projects[0]["status"], "error");
+    assert_eq!(projects[1]["status"], "pass");
+    let results = projects[1]["report"]["results"].as_array().unwrap();
+    assert!(results.iter().any(|rule| rule["rule"] == "demo-logger" && rule["status"] == "pass"));
+}
+
+#[test]
 fn policy_free_core_lookup_survives_unrelated_nicknames_and_full_output_is_explicit() {
     let project = Project::new();
     project.model(

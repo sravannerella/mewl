@@ -7,7 +7,7 @@ const path = require("node:path");
 const test = require("node:test");
 const tar = require("tar");
 const { stageRelease } = require("../cli-download");
-const { createRuntime } = require("../cli-runtime");
+const { cliEnvironment, createRuntime } = require("../cli-runtime");
 
 const binary = process.platform === "win32" ? "mewl.exe" : "mewl";
 
@@ -63,6 +63,32 @@ test("installs the bundled CLI once and removes only the managed copy", async t 
   assert.equal(await restarted.hasManaged(), true);
 });
 
+test("applies auto-setup setting changes and reuses a managed CLI in manual mode", async t => {
+  const { context, storage, version } = await fixture(t);
+  const runtime = createRuntime(context);
+  await runtime.ensure("mewl", false);
+  assert.equal(runtime.executable, binary);
+  assert.equal(await runtime.hasManaged(), false);
+
+  await runtime.ensure("mewl", true);
+  const installed = path.join(storage, "managed-cli", version, binary);
+  assert.equal(runtime.executable, installed);
+  await runtime.ensure("mewl", false);
+  assert.equal(runtime.executable, installed);
+});
+
+test("an invalid custom path leaves setup to the user's choice", async t => {
+  const { context, root } = await fixture(t);
+  const runtime = createRuntime(context);
+  const missing = path.join(root, "missing", binary);
+  await runtime.ensure(missing);
+  assert.equal(await runtime.hasManaged(), false);
+  await assert.rejects(runtime.reinstall(missing), /does not point to a working Mewl CLI/);
+  assert.equal(await runtime.hasManaged(), false);
+  await runtime.ensure("mewl");
+  assert.equal(await runtime.hasManaged(), true);
+});
+
 test("reuses a working existing CLI from PATH or an explicit setting", async t => {
   const { context, storage, system, writeTool } = await fixture(t);
   const override = path.join(storage, binary);
@@ -77,6 +103,28 @@ test("reuses a working existing CLI from PATH or an explicit setting", async t =
     assert.equal(await runtime.hasManaged(), false);
   }
   assert.ok((await fs.stat(override)).isFile());
+});
+
+test("uses a Homebrew CLI even when the extension host PATH omits Homebrew", async t => {
+  if (process.platform === "win32") { return t.skip("Homebrew is unavailable on Windows"); }
+  const { context, root, writeTool } = await fixture(t);
+  const previous = process.env.HOMEBREW_PREFIX;
+  t.after(() => {
+    if (previous === undefined) { delete process.env.HOMEBREW_PREFIX; }
+    else { process.env.HOMEBREW_PREFIX = previous; }
+  });
+  const prefix = path.join(root, "brew");
+  await fs.mkdir(path.join(prefix, "bin"), { recursive: true });
+  const executable = path.join(prefix, "bin", binary);
+  await writeTool(executable);
+  process.env.HOMEBREW_PREFIX = prefix;
+
+  const runtime = createRuntime(context);
+  await runtime.ensure("mewl");
+  assert.equal(await runtime.hasManaged(), false);
+  assert.match(execFileSync(runtime.executable, ["--version"], { env: cliEnvironment(), encoding: "utf8" }), /^mewl /);
+  const mac = cliEnvironment({ PATH: "/usr/bin" }, "darwin").PATH.split(path.delimiter);
+  assert.deepEqual(mac, ["/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"]);
 });
 
 async function mockRelease(t, { bundle, root, version }, { badChecksum, privateRelease } = {}) {
@@ -104,11 +152,11 @@ async function mockRelease(t, { bundle, root, version }, { badChecksum, privateR
   });
 }
 
-test("explicit setup downloads and reuses the matching verified release when the bundle is missing", async t => {
+test("explicit setup downloads and reuses the matching release even with automatic setup disabled", async t => {
   const files = await fixture(t);
   const fetch = await mockRelease(t, files);
   const runtime = createRuntime(files.context, (...args) => stageRelease(...args, fetch));
-  await runtime.ensure();
+  await runtime.ensure("mewl", false);
   assert.equal(fetch.mock.callCount(), 0);
   await runtime.reinstall();
   assert.equal(runtime.executable, path.join(files.storage, "managed-cli", files.version, binary));

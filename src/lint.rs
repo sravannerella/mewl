@@ -65,7 +65,7 @@ impl Diagnostic {
         }
     }
 
-    fn text(&self, input: &Path) -> String {
+    pub(super) fn text(&self, input: &Path) -> String {
         use std::fmt::Write;
         if let (Some(line), Some(column)) = (self.line, self.column) {
             return format!("{}:{line}:{column}: {}", input.display(), self.message);
@@ -810,7 +810,7 @@ pub(super) fn checked_compile(app: &mut App, registry: &Registry, base: &Path) -
     compile_validated(app, registry, base)
 }
 
-pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool) -> Result<()> {
+pub(super) fn validate_input(input: &Path, project: Option<&Path>, stdin: bool) -> (Vec<Diagnostic>, usize) {
     let result = (|| -> Result<(Vec<Diagnostic>, usize)> {
         let bytes = if stdin {
             let mut bytes = Vec::new();
@@ -906,8 +906,11 @@ pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool)
             )),
         }
     })();
-    let (diagnostics, count) =
-        result.unwrap_or_else(|error| (vec![Diagnostic::new("input", format!("{error:#}"))], 0));
+    result.unwrap_or_else(|error| (vec![Diagnostic::new("input", format!("{error:#}"))], 0))
+}
+
+pub(super) fn run(input: &Path, project: Option<&Path>, json: bool, stdin: bool) -> Result<()> {
+    let (diagnostics, count) = validate_input(input, project, stdin);
     if json {
         println!(
             "{}",

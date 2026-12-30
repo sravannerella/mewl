@@ -13,6 +13,140 @@ struct Project {
     dependencies: Vec<DependencyReference>,
 }
 
+struct FolderProject {
+    directory: PathBuf,
+    inputs: Vec<PathBuf>,
+}
+
+fn discover(root: &Path, include_policies: bool) -> Result<Vec<FolderProject>> {
+    fn scan(directory: PathBuf, include_policies: bool, projects: &mut Vec<FolderProject>) -> Result<()> {
+        let mut inputs = Vec::new();
+        let mut yaml = Vec::new();
+        let mut children = Vec::new();
+        for entry in fs::read_dir(&directory).with_context(|| format!("Read folder {}", directory.display()))? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let kind = entry.file_type()?;
+            if name.starts_with('.') {
+                continue;
+            }
+            if kind.is_dir() && !matches!(name.as_str(), "target" | "node_modules") {
+                children.push(entry.path());
+            } else if kind.is_file() && name.ends_with(".mewl") && !name.ends_with(".tests.mewl") {
+                let source = fs::read(entry.path())?;
+                let auxiliary = serde_yaml::from_slice::<serde_yaml::Value>(&source).is_ok_and(|value| {
+                    value.get("name").is_none() && (value.get("fileName").is_some() || value.get("format").is_some())
+                });
+                if !auxiliary {
+                    inputs.push(entry.path());
+                }
+            } else if kind.is_file() && (name.ends_with(".yaml") || name.ends_with(".yml"))
+                && !matches!(name.as_str(), super::defaults::LEGACY_FILE | project::LEGACY_CHECK_POLICY)
+            {
+                yaml.push(entry.path());
+            }
+        }
+        if inputs.is_empty() {
+            for path in yaml {
+                if serde_yaml::from_slice::<serde_yaml::Value>(&fs::read(&path)?).is_ok_and(|value| {
+                    value.get("name").is_some() && value.get("group").is_some() && value.get("version").is_some()
+                }) {
+                    inputs.push(path);
+                }
+            }
+        }
+        if !inputs.is_empty() || (include_policies && super::api_check::default_policy(&directory).is_file()) {
+            inputs.sort();
+            projects.push(FolderProject { directory, inputs });
+        }
+        children.sort();
+        for child in children {
+            scan(child, include_policies, projects)?;
+        }
+        Ok(())
+    }
+
+    let mut projects = Vec::new();
+    scan(root.canonicalize().with_context(|| format!("Open folder {}", root.display()))?, include_policies, &mut projects)?;
+    ensure!(!projects.is_empty(), "No Mewl applications{} found in {}",
+        if include_policies { " or check policies" } else { "" }, root.display());
+    Ok(projects)
+}
+
+pub(super) fn validate_folder(folder: &Path, json: bool) -> Result<()> {
+    let mut reports = Vec::new();
+    let mut passed = 0;
+    let mut failed = 0;
+    for input in discover(folder, false)?.into_iter().flat_map(|project| project.inputs) {
+        let (diagnostics, artifacts) = super::lint::validate_input(&input, super::input_project(&input).as_deref(), false);
+        let valid = diagnostics.is_empty();
+        if valid { passed += 1; } else { failed += 1; }
+        if json {
+            reports.push(serde_json::json!({"file": input, "diagnostics": diagnostics, "artifacts": artifacts}));
+        } else if valid {
+            println!("PASS {} ({artifacts} artifacts, structural only)", input.display());
+        } else {
+            for diagnostic in diagnostics {
+                eprintln!("{}", diagnostic.text(&input));
+            }
+        }
+    }
+    if json {
+        println!("{}", serde_json::json!({"version": 1, "applications": reports}));
+    } else {
+        println!("{passed} applications passed, {failed} failed");
+    }
+    if failed > 0 {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+pub(super) fn check_folder(folder: &Path, json: bool) -> Result<i32> {
+    let mut reports = Vec::new();
+    let mut exit = 0;
+    for project in discover(folder, true)? {
+        let policy = super::api_check::default_policy(&project.directory);
+        if !json {
+            println!("Checks for {}", project.directory.display());
+        }
+        let result = if project.inputs.len() > 1 {
+            Err(anyhow::anyhow!("Multiple application files in {}; keep one application per project directory", project.directory.display()))
+        } else {
+            super::api_check::run_policy(&policy, None, project.inputs.first().map(PathBuf::as_path), json)
+        };
+        match result {
+            Ok((failed, report)) => {
+                exit = exit.max(i32::from(failed));
+                if let Some(report) = report {
+                    reports.push(serde_json::json!({"project": project.directory, "status": if failed { "fail" } else { "pass" }, "report": report}));
+                }
+            }
+            Err(error) => {
+                exit = 2;
+                if json {
+                    reports.push(serde_json::json!({"project": project.directory, "status": "error", "error": format!("{error:#}")}));
+                } else {
+                    eprintln!("{}: {error:#}", project.directory.display());
+                }
+            }
+        }
+    }
+    if json {
+        println!("{}", serde_json::json!({"version": 1, "projects": reports}));
+    }
+    Ok(exit)
+}
+
+pub(super) fn plan_folder(folder: &Path, options: super::preflight::Options, pom_only: bool) -> Result<Vec<project::FileChange>> {
+    let mut inputs = Vec::new();
+    for project in discover(folder, false)? {
+        ensure!(project.inputs.len() == 1, "Multiple application files in {}; keep one application per project directory", project.directory.display());
+        inputs.push((project.inputs.into_iter().next().context("Missing application file")?, project.directory));
+    }
+    plan_inputs(&inputs, options, pom_only)
+}
+
 fn destination(path: &Path) -> Result<PathBuf> {
     let mut normalized = PathBuf::new();
     for component in std::path::absolute(path)?.components() {
@@ -192,7 +326,10 @@ pub(super) fn plan_generation(arguments: &[String], root: &Path, options: super:
             .with_context(|| format!("No .mewl file found in {}", project.directory.display()))?;
         inputs.push((project.directory.join(input), project.directory));
     }
+    plan_inputs(&inputs, options, false)
+}
 
+fn plan_inputs(inputs: &[(PathBuf, PathBuf)], options: super::preflight::Options, pom_only: bool) -> Result<Vec<project::FileChange>> {
     // Bound the number of JVMs while independent projects resolve Maven artifacts.
     let mut failures = Vec::new();
     let mut changes = Vec::new();
@@ -203,7 +340,10 @@ pub(super) fn plan_generation(arguments: &[String], root: &Path, options: super:
                 .map(|(input, directory)| {
                     (
                         directory,
-                        scope.spawn(move || super::plan_generation(input, None, directory, options)),
+                        scope.spawn(move || {
+                            if pom_only { super::plan_pom(input, directory) }
+                            else { super::plan_generation(input, None, directory, options) }
+                        }),
                     )
                 })
                 .collect();

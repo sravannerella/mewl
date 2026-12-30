@@ -6,7 +6,7 @@ Declare connectors as a nickname, `nickname:version`, or `group:artifact:version
 
 ```yaml
 dependencies:
-  - org.mule.connectors:mule-http-connector:1.10.3
+  - org.mule.connectors:mule-http-connector:1.12.3
 
 configs:
   fileName: global.xml

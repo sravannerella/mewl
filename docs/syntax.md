@@ -11,7 +11,7 @@ name: order-api
 group: com.example
 version: "1.0.0"
 dependencies:
-  - org.mule.connectors:mule-http-connector:1.10.3
+  - org.mule.connectors:mule-http-connector:1.12.3
 configs:
   fileName: global.xml
   components:

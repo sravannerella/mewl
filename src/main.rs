@@ -86,8 +86,11 @@ enum Command {
         command: UpgradeCommand,
     },
     /// Check an API contract or Mule application against project and Exchange rules.
-    #[command(after_help = "Example: mewl check --file .mewl/api-checks.yaml --json")]
+    #[command(after_help = "Examples:\n  mewl check --file .mewl/api-checks.yaml --json\n  mewl check ./apps --json")]
     Check {
+        /// Recursively check applications and policies in this folder.
+        #[arg(conflicts_with_all = ["file", "spec"])]
+        folder: Option<PathBuf>,
         /// YAML policy containing the API path and per-rule toggles. Defaults to .mewl/api-checks.yaml.
         #[arg(long)]
         file: Option<PathBuf>,
@@ -197,8 +200,9 @@ enum Command {
         cache: PathBuf,
     },
     /// Validate YAML against the cached connector models.
-    #[command(after_help = "Example: mewl validate order-api.mewl --json")]
+    #[command(after_help = "Examples:\n  mewl validate order-api.mewl --json\n  mewl validate ./apps --json")]
     Validate {
+        /// A Mewl application file or a folder containing applications.
         input: Option<PathBuf>,
         #[arg(long)]
         project: Option<PathBuf>,
@@ -208,10 +212,11 @@ enum Command {
         stdin: bool,
     },
     /// Generate Mule project files in the current directory.
-    #[command(after_help = "Example: mewl generate order-api.mewl")]
+    #[command(after_help = "Examples:\n  mewl generate order-api.mewl\n  mewl generate ./apps --dry-run --json")]
     Generate {
         #[command(subcommand)]
         command: Option<GenerateCommand>,
+        /// A Mewl application file or a folder to generate in place.
         input: Option<PathBuf>,
         /// Repeat for each initialized project. Format: NAME[=PATH]
         #[arg(long = "project", value_name = "PROJECT", conflicts_with_all = ["input", "prepared"])]
@@ -1721,9 +1726,13 @@ fn main() -> Result<()> {
             println!("{}:{}:{}", dependency.group, dependency.artifact, dependency.version);
             Ok(())
         }
-        Command::Check { file, spec, json } => match api_check::run(file.as_deref(), spec.as_deref(), json) {
-            Ok(false) => Ok(()),
-            Ok(true) => std::process::exit(1),
+        Command::Check { folder, file, spec, json } => match if let Some(folder) = folder {
+            batch::check_folder(&folder, json)
+        } else {
+            api_check::run(file.as_deref(), spec.as_deref(), json).map(i32::from)
+        } {
+            Ok(0) => Ok(()),
+            Ok(status) => std::process::exit(status),
             Err(error) => {
                 if json {
                     println!("{}", serde_json::json!({ "version": 1, "error": format!("{error:#}") }));
@@ -1768,6 +1777,20 @@ fn main() -> Result<()> {
             json,
             stdin,
         } => {
+            if let Some(folder) = input.as_deref().filter(|path| path.is_dir()) {
+                let result = if stdin || project.is_some() {
+                    Err(anyhow::anyhow!("Folder validation does not support --stdin or --project"))
+                } else {
+                    batch::validate_folder(folder, json)
+                };
+                if let Err(error) = &result {
+                    if json {
+                        println!("{}", serde_json::json!({"version": 1, "error": format!("{error:#}")}));
+                        std::process::exit(1);
+                    }
+                }
+                return result;
+            }
             let input = document_input(input, stdin)?;
             let project = project.or_else(|| input_project(&input));
             lint::run(&input, project.as_deref(), json, stdin)
@@ -1787,7 +1810,13 @@ fn main() -> Result<()> {
                 return munit::run(args);
             }
             let options = preflight::Options { dry_run, allow_xml_drift };
-            let result = if pom_only {
+            let result = if let Some(folder) = input.as_deref().filter(|path| path.is_dir()) {
+                if prepared.is_some() || output != Path::new(".") {
+                    Err(anyhow::anyhow!("Folder generation runs in place and does not support --prepared or --output"))
+                } else {
+                    batch::plan_folder(folder, options, pom_only)
+                }
+            } else if pom_only {
                 plan_pom(&document_input(input, false)?, &output)
             } else if projects.is_empty() {
                 plan_generation(&document_input(input, false)?, prepared.as_deref(), &output, options)

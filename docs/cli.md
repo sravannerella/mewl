@@ -50,8 +50,13 @@ New `mule-artifact.json` files use `minMuleVersion: 4.10.0`. Existing descriptor
 | `mewl generate order-api.mewl` | Generate or update the project. Run it from the Mule project root for in-place updates. Use `--output <dir>` for another destination and `--prepared <project-dir>` to use an existing Maven project as the source. |
 | `mewl generate order-api.mewl --dry-run --json` | Preview file creations and updates without writing project files or running Maven. Run `mewl install` first when the required dependency models are missing. Omit `--json` for text output. |
 | `mewl generate --output projects --project api --project worker=jobs/worker` | Generate the initialized projects under a shared directory. |
+| `mewl validate ./apps --json` | Recursively validate applications. JSON lists each file and its diagnostics under `applications`. |
+| `mewl generate ./apps --dry-run --json` | Preview every application's in-place generation. Omit `--dry-run --json` to apply the batch. |
+| `mewl check ./apps --json` | Run each project's own check policy. JSON lists each report or error under `projects`. |
 | `mewl generate tests --file orders.tests.mewl --postman` | Experimental. Start a separate MUnit definition from existing flows or generate suites from its cases. Omit `--postman` to generate MUnit only. [MUnit guide](munit.md) |
 | `mewl sync-properties order-api.mewl` | Add missing property references as blank keys in `common.yaml`. Review the file after synchronization. |
+
+Folder commands include the selected folder and nested projects. They skip hidden directories, `target`, `node_modules`, tests, file-entry fragments, and reverse snapshots. Keep one application source per project directory for generation and checks. A generation planning failure prevents the batch from writing project files. Checks continue through all projects and use each project's local policy.
 
 ## Manage dependencies and models
 
@@ -65,7 +70,7 @@ Run `mewl connectors [name]` to see the connector versions already cached under 
 | `mewl install http:1.10.3,vm --file order-api.mewl` | Add or update connector pins, resolve dependencies, and update the POM after successful resolution. Omit `--file` to use the current application. |
 | `mewl install order-api.mewl` | Download declared dependencies, cache connector models, and sync the project’s `pom.xml` for Maven and IDE imports. Use `--stdin` with the logical input path to cache models from a draft without writing a POM. |
 | `mewl install --project .` | Resolve dependencies directly from an existing Maven POM and record its connector models. |
-| `mewl install --cache-only http:1.10.3` | Cache an exact connector version without editing an application. |
+| `mewl install --cache-only http:1.12.3` | Reuse an exact connector model from SQLite or fetch it when missing. This command works without an application file. |
 | `mewl syntax on_error` | Read the bundled example for flow and Try error handlers. Run `mewl syntax` for the whole authoring guide. |
 | `mewl model --file order-api.mewl --module http --search listener` | List matching components. Use `--role config` to filter by role or `--component http:listener` to get one component’s metadata. |
 | `mewl model --file salesforce-sapi.mewl --component salesforce:sfdc-config --child salesforce:basic-connection --parameters` | Read the parameters for a nested connection in its parent context. Repeat `--child` for a deeper path. Use `--parameters` with any `--component` for just its parameter metadata. |
@@ -75,7 +80,7 @@ Run `mewl connectors [name]` to see the connector versions already cached under 
 | `mewl nicknames --json` | List saved nicknames and their Maven coordinates. Omit `--json` for text output. |
 | `mewl forget my-http` | Remove a saved nickname. |
 
-Upgrades check the public Maven version lists, with Exchange search as a fallback. Upgrade each application separately with `mewl install <nickname>:<version>`, then run `mewl validate`. Update a saved alias with `mewl remember`.
+Upgrades check the public Maven version lists, with Exchange search as a fallback. Upgrade each application separately with `mewl install <nickname>:<version>`, then run `mewl validate ./apps` to validate them together. Update a saved alias with `mewl remember`.
 
 A connector name uses a saved nickname or an installed model when available. For a first install of a built-in connector name, Mewl looks up a stable release and records the exact coordinate. Pass an explicit version to choose a different release.
 

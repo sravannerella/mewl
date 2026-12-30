@@ -3,7 +3,7 @@
   "displayName": "Mewl",
   "publisher": "SravanNerella",
   "description": "Mewl language support, connector-aware editing, and YAML formatting.",
-  "version": "0.23.0",
+  "version": "0.23.1",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -14,7 +14,8 @@
   ],
   "activationEvents": [
     "onLanguage:mewl",
-    "onStartupFinished"
+    "onStartupFinished",
+    "onCommand:mewl.setupCli"
   ],
   "main": "./extension.js",
   "extensionKind": [
@@ -69,10 +70,6 @@
       {
         "command": "mewl.uninstall",
         "title": "Mewl: Uninstall"
-      },
-      {
-        "command": "mewl.setupCli",
-        "title": "Mewl: Set Up CLI"
       }
     ],
     "configuration": {
@@ -83,6 +80,12 @@
           "default": "mewl",
           "scope": "resource",
           "description": "Path to the Mewl executable, or its name on PATH."
+        },
+        "mewl.cli.autoSetup": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "Install the bundled Mewl CLI automatically when no existing CLI is available. Restore CLI can still install it on demand."
         }
       }
     },
@@ -115,6 +118,23 @@
       }
     },
     "menus": {
+      "explorer/context": [
+        {
+          "command": "mewl.validate",
+          "when": "explorerResourceIsFolder && resourceScheme == file && isWorkspaceTrusted",
+          "group": "mewl@1"
+        },
+        {
+          "command": "mewl.generate",
+          "when": "explorerResourceIsFolder && resourceScheme == file && isWorkspaceTrusted",
+          "group": "mewl@2"
+        },
+        {
+          "command": "mewl.check",
+          "when": "explorerResourceIsFolder && resourceScheme == file && isWorkspaceTrusted",
+          "group": "mewl@3"
+        }
+      ],
       "editor/title": [
         {
           "command": "mewl.install",
@@ -130,6 +150,7 @@
     }
   },
   "dependencies": {
+    "@vscode/codicons": "0.0.46-24",
     "node-fetch": "^2.7.0",
     "tar": "^7.5.24",
     "yaml": "^2.8.2"

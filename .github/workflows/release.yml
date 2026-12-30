@@ -58,7 +58,7 @@ jobs:
           test "$(node -p 'require("./package.json").version')" = "$version"
           npm install --no-package-lock
           npm install --prefix ../packager --no-save --no-package-lock @vscode/vsce@4.1.1
-          node --test tests/cli-runtime.test.js
+          node --test tests/*.test.js
           mkdir -p ../dist cli
           for platform in linux-x64 darwin-arm64 darwin-x64 win32-x64; do
             binary=mewl

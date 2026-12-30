@@ -1146,6 +1146,22 @@ pub(super) fn fetch(name: &str, version: &str) -> Result<()> {
         "Use a connector name or group:artifact and a Maven version"
     );
     let home = home()?;
+    let db = database(&home)?;
+    let sha = db.query_row(
+        "SELECT sha FROM models WHERE format=? AND group_id=? AND artifact=? AND version=? ORDER BY rowid DESC LIMIT 1",
+        params![MODEL_FORMAT, group, artifact, version],
+        |row| row.get::<_, String>(0),
+    ).optional()?;
+    if let Some(sha) = sha {
+        let key = ModelKey { group: group.into(), artifact: artifact.clone(), version: version.into(), sha };
+        if let Some((prefix, _)) = cached(&db, &key)? {
+            select(&db, &key, &prefix, true)?;
+            println!("Reused cached model for {group}:{artifact}:{version}");
+            println!("Model database: {}", home.join("models.sqlite3").display());
+            return Ok(());
+        }
+    }
+    drop(db);
     let project = tempfile::tempdir_in(&home)?;
     let dependencies = project.path().join("dependencies");
     fs::create_dir(&dependencies)?;

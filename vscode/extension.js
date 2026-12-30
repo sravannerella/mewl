@@ -5,9 +5,9 @@ const vscode = require("vscode");
 const { isMap, isPair, isScalar, isSeq, parseDocument, visit } = require("yaml");
 
 const authoring = require("./mewl-schema.json");
-const { renderModel } = require("./model-preview");
+const { modelCoordinate, renderModel } = require("./model-preview");
 const { documentKind, formatYaml } = require("./language");
-const { createRuntime } = require("./cli-runtime");
+const { cliEnvironment, createRuntime, executableSetting } = require("./cli-runtime");
 
 const mewlDocuments = { language: "mewl", scheme: "file" };
 let runtime;
@@ -20,6 +20,10 @@ function isApplication(document) {
   return document.uri.scheme === "file" && document.languageId === "mewl" &&
     !document.fileName.toLowerCase().endsWith(".tests.mewl") &&
     documentKind(document.getText()) === "application";
+}
+
+function cliExecutable(configured) {
+  return configured === "mewl" ? runtime?.executable ?? configured : executableSetting(configured);
 }
 
 function formatDocument(document, _options, token) {
@@ -37,16 +41,17 @@ function formatDocument(document, _options, token) {
 }
 
 function cli(document, args, source, callback, timeout = 10000, cwd) {
-  const folder = cwd ?? (document
-    ? projectFor(document.fileName) ?? path.dirname(document.fileName)
+  const file = document?.uri.scheme === "file" ? document.fileName : undefined;
+  const folder = cwd ?? (file
+    ? projectFor(file) ?? path.dirname(file)
     : vscode.workspace.workspaceFolders?.[0]?.uri.fsPath);
   const configured = configuredExecutable(document?.uri ?? (folder && vscode.Uri.file(folder)));
-  const executable = configured === "mewl" ? runtime?.executable ?? configured : configured;
+  const executable = cliExecutable(configured);
   const child = execFile(executable, args, {
-    cwd: folder, timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
+    cwd: folder, env: cliEnvironment(), timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
   }, callback);
-  child.stdin.on("error", () => {});
-  child.stdin.end(source);
+  child.stdin?.on("error", () => {});
+  child.stdin?.end(source);
   return child;
 }
 
@@ -66,15 +71,14 @@ function projectFor(file) {
 
 const modelCache = new Map();
 
-function readModel(document, token) {
-  const project = projectFor(document.fileName);
-  const dependencies = parseDocument(document.getText()).get("dependencies", true);
-  const declared = Array.isArray(dependencies?.items)
-    ? dependencies.items.map(item => item?.toJSON?.()).filter(item => item != null)
-    : [];
+function readModel(document, token, coordinate) {
+  const project = coordinate ? undefined : projectFor(document.fileName);
+  const dependencies = coordinate ? undefined : parseDocument(document.getText()).get("dependencies", true);
+  const declared = coordinate ? [coordinate] : (dependencies?.items ?? [])
+    .map(item => item?.toJSON?.()).filter(item => item != null);
   const source = JSON.stringify({ dependencies: declared });
   const configured = configuredExecutable(document.uri);
-  const executable = configured === "mewl" ? runtime?.executable ?? configured : configured;
+  const executable = cliExecutable(configured);
   const key = JSON.stringify([project ?? path.dirname(document.fileName), executable, source]);
   if (!modelCache.has(key)) {
     const args = ["model", ...(project ? ["--project", project] : []), "--stdin", "--full"];
@@ -113,15 +117,42 @@ async function activate(context) {
   const pending = new Map();
   const output = vscode.window.createOutputChannel("Mewl");
   const diagnosticFixes = new Map();
+  const connectorInstalls = new Set();
   runtime = createRuntime(context);
   async function ensureCli() {
     try {
-      await runtime.ensure(configuredExecutable(vscode.window.activeTextEditor?.document.uri));
+      const preferred = configuredExecutable(vscode.window.activeTextEditor?.document.uri);
+      const autoSetup = vscode.workspace.getConfiguration("mewl").get("cli.autoSetup", true);
+      await runtime.ensure(preferred, autoSetup);
     } catch (error) {
       output.appendLine("CLI setup: " + error.message);
     }
   }
   await ensureCli();
+
+  function showCliUnavailable(uri = vscode.window.activeTextEditor?.document.uri) {
+    const preferred = configuredExecutable(uri);
+    const choices = preferred === "mewl" ? ["Restore CLI", "Open Settings"] : ["Open Settings"];
+    return vscode.window.showErrorMessage("VS Code couldn’t find the Mewl CLI.", ...choices).then(choice => {
+      if (choice === "Restore CLI") { return setupCli(uri); }
+      if (choice === "Open Settings") {
+        return vscode.commands.executeCommand("workbench.action.openSettings", "@id:mewl.executable");
+      }
+    });
+  }
+
+  function withinFolder(file, folder) {
+    const relative = path.relative(folder, file);
+    return !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep);
+  }
+
+  async function saveApplications(folder) {
+    for (const document of vscode.workspace.textDocuments) {
+      if (document.isDirty && isApplication(document) && withinFolder(document.fileName, folder) &&
+          !await document.save()) { return false; }
+    }
+    return true;
+  }
 
   async function workspaceProject(document) {
     if (document && isApplication(document)) {
@@ -148,7 +179,7 @@ async function activate(context) {
         if (stderr.trim()) { output.appendLine(stderr.trim()); }
         if (error && !stderr.trim()) { output.appendLine(error.message); }
         if (error?.code === "ENOENT") {
-          vscode.window.showErrorMessage("Mewl CLI unavailable. Run Mewl: Set Up CLI or set mewl.executable.");
+          void showCliUnavailable(document?.uri ?? vscode.Uri.file(folder));
         }
         resolve(!error);
       }, 300000, folder);
@@ -157,13 +188,16 @@ async function activate(context) {
     return result;
   }
 
-  async function appCommand(label, action) {
+  async function appCommand(label, action, uri) {
     const active = vscode.window.activeTextEditor?.document;
-    const document = active && isApplication(active) ? active : undefined;
-    const folder = await workspaceProject(active);
+    const document = !uri && active && isApplication(active) ? active : undefined;
+    const folder = uri?.fsPath ?? await workspaceProject(active);
     if (!folder) { return; }
     if (document?.isDirty && !await document.save()) { return; }
-    await runProjectCommand(label, [action, ...(document ? [document.fileName] : [])], document, folder);
+    const batch = !document && action !== "install";
+    if (batch && !await saveApplications(folder)) { return; }
+    const input = document?.fileName ?? (batch ? folder : undefined);
+    await runProjectCommand(label, [action, ...(input ? [input] : [])], document, folder);
     refresh();
   }
 
@@ -180,10 +214,17 @@ async function activate(context) {
     if (name) { await vscode.window.showTextDocument(vscode.Uri.file(path.join(folder, name))); }
   }
 
-  async function codeCheck() {
+  async function codeCheck(uri) {
     const active = vscode.window.activeTextEditor?.document;
-    const folder = await workspaceProject(active);
+    const folder = uri?.fsPath ?? await workspaceProject(active);
     if (!folder) { return; }
+    if (uri || !active || !isApplication(active)) {
+      if (await saveApplications(folder)) {
+        await runProjectCommand("Running best-practice checks", ["check", folder], undefined, folder);
+      }
+      return;
+    }
+    if (active.isDirty && !await active.save()) { return; }
     const authoredPolicy = path.join(folder, ".mewl", "api-checks.yaml");
     const defaultPolicy = existsSync(authoredPolicy) ? authoredPolicy : path.join(folder, "api-checks.yaml");
     const policy = existsSync(defaultPolicy) ? vscode.Uri.file(defaultPolicy)
@@ -216,9 +257,9 @@ async function activate(context) {
     }
   }
 
-  async function setupCli() {
+  async function setupCli(uri = vscode.window.activeTextEditor?.document.uri) {
     try {
-      const preferred = configuredExecutable(vscode.window.activeTextEditor?.document.uri);
+      const preferred = configuredExecutable(uri);
       await vscode.window.withProgress({
         location: vscode.ProgressLocation.Notification,
         title: "Setting up the Mewl CLI",
@@ -315,7 +356,7 @@ async function activate(context) {
   function watchModelCache(document) {
     const root = projectFor(document.fileName) ?? path.dirname(document.fileName);
     const configured = configuredExecutable(document.uri);
-    const executable = configured === "mewl" ? runtime?.executable ?? configured : configured;
+    const executable = cliExecutable(configured);
     const key = JSON.stringify([root, executable]);
     if (cacheLookups.has(key)) {
       return;
@@ -358,7 +399,7 @@ async function activate(context) {
     if (document.isDirty && !await document.save()) {
       return;
     }
-    const succeeded = await vscode.window.withProgress({
+    const failure = await vscode.window.withProgress({
       location: vscode.ProgressLocation.Notification,
       title: "Mewl: Installing dependencies",
     }, () => new Promise(resolve => {
@@ -366,12 +407,14 @@ async function activate(context) {
         if (stdout.trim()) { output.appendLine(stdout.trim()); }
         if (stderr.trim()) { output.appendLine(stderr.trim()); }
         if (error) { output.appendLine(error.message); }
-        resolve(!error);
+        resolve(error);
       }, 300000);
     }));
     refresh();
-    if (succeeded) {
+    if (!failure) {
       vscode.window.showInformationMessage("Mewl dependencies are ready.");
+    } else if (failure.code === "ENOENT") {
+      void showCliUnavailable(document.uri);
     } else {
       vscode.window.showErrorMessage("Mewl couldn’t install all dependencies. Check the Maven error in the Mewl output channel.");
       output.show(true);
@@ -391,17 +434,138 @@ async function activate(context) {
     let selection = field;
     let panel;
     let request = 0;
+    let fetchable = new Set();
+    let cachedSelection;
+    let inventory = [];
+    const fetching = new Set();
+    let discovery = { query: "", results: [] };
+    let searchChild;
+    let searchRequest = 0;
+    async function readInventory() {
+      return new Promise(resolve => {
+        cli(document, ["connectors", "--json"], undefined, (error, stdout, stderr) => {
+          try {
+            if (error) { throw new Error(stderr.trim() || error.message); }
+            const entries = JSON.parse(stdout);
+            if (!Array.isArray(entries)) { throw new Error("Invalid connector cache response"); }
+            resolve(entries.filter(entry => typeof entry?.coordinate === "string" &&
+              typeof entry.prefix === "string" && !validateCoordinate(entry.coordinate)));
+          } catch (failure) {
+            output.appendLine("Connector cache: " + failure.message);
+            resolve([]);
+          }
+        });
+      });
+    }
+
     async function readDocs() {
-      const model = await readModel(document, cancellation.token);
+      const coordinate = cachedSelection;
+      const [model, cachedModel, cachedModels, nicknames] = await Promise.all([
+        readModel(document, cancellation.token),
+        coordinate ? readModel(document, cancellation.token, coordinate) : null,
+        readInventory(),
+        readNicknames(document),
+      ]);
       if (!model) {
         return null;
       }
+      inventory = cachedModels;
+      const dependencies = parseDocument(document.getText()).get("dependencies", true);
+      const declared = isSeq(dependencies) ? dependencies.items.map(dependencyCoordinate).filter(Boolean) : [];
+      const exchange = { ...discovery, declared, cachedModels };
+      const cached = new Set(Object.values(model.modules).map(modelCoordinate).filter(Boolean));
+      fetchable = new Set([...cached, ...declared]);
+      const missing = [...new Set(declared)].filter(coordinate => !cached.has(coordinate));
+      if (coordinate) {
+        const module = Object.entries(cachedModel?.modules ?? {}).find(([, entry]) => modelCoordinate(entry) === coordinate);
+        if (!module) { throw new Error(`Cached model unavailable for ${coordinate}`); }
+        fetchable.add(coordinate);
+        return renderModel(project, model, null, nicknames, missing,
+          { ...exchange, cachedView: coordinate, cachedModule: module });
+      }
       const rule = selection && componentRule(model, selection.component, parentRule(model, selection.ancestors));
       if (rule) {
-        return renderModel(project, model, { component: selection.component, rule });
+        const component = selection.component;
+        return renderModel(project, model, { component, rule }, nicknames, missing, exchange);
       }
       selection = undefined;
-      return renderModel(project, model, null, await readNicknames(document));
+      return renderModel(project, model, null, nicknames, missing, exchange);
+    }
+
+    function searchExchange(input) {
+      const query = typeof input === "string" ? input.trim() : "";
+      if (!query || query.length > 100) { return; }
+      const generation = ++searchRequest;
+      searchChild?.kill();
+      discovery = { query, results: [], loading: true };
+      searchChild = cli(document, ["search", "--json", "--limit", "20", "--", query], undefined,
+        (error, stdout, stderr) => {
+          if (generation !== searchRequest || cancellation.token.isCancellationRequested) { return; }
+          searchChild = undefined;
+          try {
+            if (error) { throw new Error(stderr.trim() || error.message); }
+            const results = JSON.parse(stdout);
+            if (!Array.isArray(results)) { throw new Error("Invalid connector search response"); }
+            discovery = { query, results: results.filter(result =>
+              typeof result?.coordinate === "string" && !validateCoordinate(result.coordinate)) };
+          } catch (failure) {
+            output.appendLine("Exchange search: " + failure.message);
+            discovery = { query, results: [], error: "Couldn’t search Exchange. See the Mewl output channel." };
+            if (error?.code === "ENOENT") { void showCliUnavailable(document.uri); }
+          }
+          void reload();
+        }, 20000);
+    }
+
+    async function fetchModel(coordinate, addToProject = false) {
+      if (typeof coordinate !== "string" || validateCoordinate(coordinate) || fetching.has(coordinate)) {
+        return;
+      }
+      const found = discovery.results.some(result => result.coordinate === coordinate);
+      if (!found && (addToProject || !fetchable.has(coordinate))) { return; }
+      function reportFailure(message) {
+        if (!cancellation.token.isCancellationRequested) {
+          void panel.webview.postMessage({ type: "fetchModelError", coordinate, message });
+        }
+      }
+      const folder = projectFor(document.fileName) ?? path.dirname(document.fileName);
+      if (addToProject && connectorInstalls.has(folder)) {
+        reportFailure("Another connector is being added to this project. Try again when it finishes.");
+        return;
+      }
+      fetching.add(coordinate);
+      if (addToProject) { connectorInstalls.add(folder); }
+      try {
+        if (addToProject && document.isClosed) {
+          document = await vscode.workspace.openTextDocument(document.uri);
+        }
+        if (addToProject && (!isApplication(document) || (document.isDirty && !await document.save()))) {
+          reportFailure("Save the Mewl application before adding the connector.");
+          return;
+        }
+        const args = addToProject ? ["install", "--file", document.fileName] : ["install", "--cache-only"];
+        const ok = await runProjectCommand(addToProject ? "Adding connector to project" : "Fetching connector model",
+          [...args, "--", coordinate], document, folder);
+        if (ok) {
+          if (addToProject) {
+            cachedSelection = undefined;
+          } else if (!fetchable.has(coordinate)) {
+            cachedSelection = coordinate;
+            selection = undefined;
+          }
+          refresh();
+          void vscode.window.showInformationMessage(addToProject
+            ? `Installed ${coordinate} in ${project}.` : `Connector model ready for ${coordinate}.`);
+        } else {
+          reportFailure("Couldn’t install the connector. See the Mewl output channel.");
+        }
+      } catch (error) {
+        output.appendLine("Connector install: " + error.message);
+        reportFailure("Couldn’t open the application. See the Mewl output channel.");
+      } finally {
+        fetching.delete(coordinate);
+        if (addToProject) { connectorInstalls.delete(folder); }
+      }
     }
 
     async function reload() {
@@ -419,7 +583,7 @@ async function activate(context) {
         return;
       }
       if (docs) {
-        panel.title = selection?.component ?? `${project} model`;
+        panel.title = selection?.component ?? "Connector Explorer";
         panel.webview.html = docs;
       } else {
         panel.webview.postMessage({ type: "refreshError", message: "Couldn’t reload the model. Install dependencies and try again." });
@@ -433,7 +597,7 @@ async function activate(context) {
         vscode.window.showWarningMessage("Install dependencies to view the connector model.");
         return;
       }
-      panel = vscode.window.createWebviewPanel("mewl.connectorModel", selection?.component ?? `${project} model`,
+      panel = vscode.window.createWebviewPanel("mewl.connectorModel", selection?.component ?? "Connector Explorer",
         { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
         { enableFindWidget: true, enableScripts: true, localResourceRoots: [] });
       panel.webview.html = docs;
@@ -441,7 +605,31 @@ async function activate(context) {
       const subscription = panel.webview.onDidReceiveMessage(async message => {
         if (message?.type === "nicknames") {
           await manageNicknames(document);
+        } else if (message?.type === "settings") {
+          await vscode.commands.executeCommand("workbench.action.openSettings", "@ext:SravanNerella.mewl");
+        } else if (message?.type === "copy") {
+          if (typeof message.text !== "string" || !message.text || message.text.length > 8192) { return; }
+          try {
+            await vscode.env.clipboard.writeText(message.text);
+            void panel.webview.postMessage({ type: "copyResult", message: "Copied to clipboard." });
+          } catch (error) {
+            output.appendLine("Explorer clipboard: " + error.message);
+            void panel.webview.postMessage({ type: "copyResult", message: "Couldn’t copy to the clipboard." });
+          }
+        } else if (message?.type === "fetchModel") {
+          await fetchModel(message.coordinate);
+        } else if (message?.type === "searchExchange") {
+          searchExchange(message.query);
+        } else if (message?.type === "addConnector") {
+          await fetchModel(message.coordinate, true);
+        } else if (message?.type === "viewCachedModel") {
+          if (inventory.some(entry => entry.coordinate === message.coordinate)) {
+            cachedSelection = message.coordinate;
+            selection = undefined;
+            await reload();
+          }
         } else if (message?.type === "home") {
+          cachedSelection = undefined;
           selection = undefined;
           await reload();
         } else if (message?.type === "refresh") {
@@ -450,6 +638,7 @@ async function activate(context) {
       });
       panel.onDidDispose(() => {
         openModelPanels.delete(reload);
+        searchChild?.kill();
         cancellation.cancel();
         cancellation.dispose();
         subscription.dispose();
@@ -515,6 +704,12 @@ async function activate(context) {
     return new Promise(resolve => {
       cli(document, ["nicknames", "--json"], undefined, (error, stdout, stderr) => {
         try {
+          if (error?.code === "ENOENT") {
+            output.appendLine(error.message);
+            void showCliUnavailable(document?.uri);
+            resolve(undefined);
+            return;
+          }
           if (error) { throw new Error(stderr.trim() || error.message); }
           resolve(Object.entries(JSON.parse(stdout)).map(([label, description]) => ({ label, description })));
         } catch (failure) {
@@ -527,8 +722,11 @@ async function activate(context) {
 
   async function manageNicknames(document = vscode.window.activeTextEditor?.document) {
     const nicknames = await readNicknames(document);
+    if (nicknames === undefined) { return; }
     if (!nicknames) {
-      vscode.window.showErrorMessage("Mewl couldn’t list nicknames. See the Mewl output channel.");
+      if (await vscode.window.showErrorMessage("Mewl couldn’t list nicknames.", "Show Output") === "Show Output") {
+        output.show(true);
+      }
       return;
     }
     if (!nicknames.length) {
@@ -589,8 +787,8 @@ async function activate(context) {
     },
   },
     vscode.commands.registerCommand("mewl.initialize", initialize),
-    vscode.commands.registerCommand("mewl.generate", () => appCommand("Generating project", "generate")),
-    vscode.commands.registerCommand("mewl.validate", () => appCommand("Validating project", "validate")),
+    vscode.commands.registerCommand("mewl.generate", uri => appCommand("Generating project", "generate", uri)),
+    vscode.commands.registerCommand("mewl.validate", uri => appCommand("Validating project", "validate", uri)),
     vscode.commands.registerCommand("mewl.format", () => {
       if (vscode.window.activeTextEditor?.document.languageId === "mewl") {
         return vscode.commands.executeCommand("editor.action.formatDocument");
@@ -706,7 +904,9 @@ async function activate(context) {
     }),
     vscode.workspace.onDidChangeConfiguration(async event => {
       if (event.affectsConfiguration("mewl")) {
-        if (event.affectsConfiguration("mewl.executable")) { await ensureCli(); }
+        if (event.affectsConfiguration("mewl.executable") || event.affectsConfiguration("mewl.cli.autoSetup")) {
+          await ensureCli();
+        }
         refresh();
       }
     }),
