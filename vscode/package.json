@@ -14,7 +14,8 @@
   ],
   "activationEvents": [
     "onLanguage:mewl",
-    "onStartupFinished"
+    "onStartupFinished",
+    "onCommand:mewl.setupCli"
   ],
   "main": "./extension.js",
   "extensionKind": [
@@ -79,6 +80,12 @@
           "default": "mewl",
           "scope": "resource",
           "description": "Path to the Mewl executable, or its name on PATH."
+        },
+        "mewl.cli.autoSetup": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "Install the bundled Mewl CLI automatically when no existing CLI is available. Restore CLI can still install it on demand."
         }
       }
     },

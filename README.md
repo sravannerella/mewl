@@ -12,7 +12,7 @@ Write Mule applications in shorthand YAML. Validate them against connector model
 
 ## Quick start
 
-1. Download the VSIX for your platform and run **Extensions: Install from VSIX…** in VS Code. The extension looks for Mewl on its PATH and in standard Homebrew locations, then uses its bundled CLI if needed.
+1. Download the VSIX for your platform and run **Extensions: Install from VSIX…** in VS Code. The extension looks for Mewl on its PATH and in standard Homebrew locations, then uses its bundled CLI if needed. Search for **Mewl** in Settings to change the CLI path or turn off automatic setup.
 2. Open a trusted project folder. Press **Ctrl+Shift+P** or **Cmd+Shift+P** and type `Mewl`. You can also press **Ctrl+P** or **Cmd+P**, then type `>Mewl`.
 3. Run **Mewl: Initialize → Install → Validate → Generate**. Install Maven and a compatible JDK for connector dependencies.
 

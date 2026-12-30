@@ -63,6 +63,32 @@ test("installs the bundled CLI once and removes only the managed copy", async t 
   assert.equal(await restarted.hasManaged(), true);
 });
 
+test("applies auto-setup setting changes and reuses a managed CLI in manual mode", async t => {
+  const { context, storage, version } = await fixture(t);
+  const runtime = createRuntime(context);
+  await runtime.ensure("mewl", false);
+  assert.equal(runtime.executable, binary);
+  assert.equal(await runtime.hasManaged(), false);
+
+  await runtime.ensure("mewl", true);
+  const installed = path.join(storage, "managed-cli", version, binary);
+  assert.equal(runtime.executable, installed);
+  await runtime.ensure("mewl", false);
+  assert.equal(runtime.executable, installed);
+});
+
+test("an invalid custom path leaves setup to the user's choice", async t => {
+  const { context, root } = await fixture(t);
+  const runtime = createRuntime(context);
+  const missing = path.join(root, "missing", binary);
+  await runtime.ensure(missing);
+  assert.equal(await runtime.hasManaged(), false);
+  await assert.rejects(runtime.reinstall(missing), /does not point to a working Mewl CLI/);
+  assert.equal(await runtime.hasManaged(), false);
+  await runtime.ensure("mewl");
+  assert.equal(await runtime.hasManaged(), true);
+});
+
 test("reuses a working existing CLI from PATH or an explicit setting", async t => {
   const { context, storage, system, writeTool } = await fixture(t);
   const override = path.join(storage, binary);
@@ -126,11 +152,11 @@ async function mockRelease(t, { bundle, root, version }, { badChecksum, privateR
   });
 }
 
-test("explicit setup downloads and reuses the matching verified release when the bundle is missing", async t => {
+test("explicit setup downloads and reuses the matching release even with automatic setup disabled", async t => {
   const files = await fixture(t);
   const fetch = await mockRelease(t, files);
   const runtime = createRuntime(files.context, (...args) => stageRelease(...args, fetch));
-  await runtime.ensure();
+  await runtime.ensure("mewl", false);
   assert.equal(fetch.mock.callCount(), 0);
   await runtime.reinstall();
   assert.equal(runtime.executable, path.join(files.storage, "managed-cli", files.version, binary));

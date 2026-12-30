@@ -6,7 +6,14 @@ Mewl adds formatting, IntelliSense, connector model documentation, and commands 
 
 Download the VSIX for your platform. In VS Code, run **Extensions: Install from VSIX…** and open a trusted workspace. The extension reuses Mewl on your `PATH` or sets up its bundled CLI. To use a custom path, set `mewl.executable`. [Mewl Releases](https://github.com/sravannerella/mewl/releases/latest)
 
-The extension also checks standard Homebrew locations when VS Code was launched from the desktop. If a command cannot find Mewl, choose **Restore CLI** in the error notification or set `mewl.executable` to the full path printed by `command -v mewl` in your terminal.
+Search for **Mewl** in VS Code Settings to edit CLI setup.
+
+| Setting | What it does |
+| --- | --- |
+| `mewl.executable` | Use a custom executable path. Leave it as `mewl` to search PATH and standard Homebrew locations. |
+| `mewl.cli.autoSetup` | Install the bundled CLI when needed. Enabled by default. Turn it off to require manual setup. |
+
+When a command can’t find Mewl, choose **Restore CLI** to install the bundled binary or, if the bundle is missing, download and verify the matching release. If you set a custom executable path, **Open Settings** lets you correct it.
 
 ## Commands
 
