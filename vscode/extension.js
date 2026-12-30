@@ -475,18 +475,20 @@ async function activate(context) {
         const module = Object.entries(model.modules).find(([, entry]) => modelCoordinate(entry) === coordinate);
         if (!module) { throw new Error(`Cached model unavailable for ${coordinate}`); }
         fetchable = new Set([coordinate]);
-        return renderModel(project, { modules: Object.fromEntries([module]) }, null, [], [],
-          { ...exchange, cachedView: coordinate });
+        return assets => renderModel(project, { modules: Object.fromEntries([module]) }, null, [], [],
+          { ...exchange, cachedView: coordinate, assets });
       }
       const cached = new Set(Object.values(model.modules).map(modelCoordinate).filter(Boolean));
       fetchable = new Set([...cached, ...declared]);
       const missing = [...new Set(declared)].filter(coordinate => !cached.has(coordinate));
       const rule = selection && componentRule(model, selection.component, parentRule(model, selection.ancestors));
       if (rule) {
-        return renderModel(project, model, { component: selection.component, rule }, [], [], exchange);
+        const component = selection.component;
+        return assets => renderModel(project, model, { component, rule }, [], [], { ...exchange, assets });
       }
       selection = undefined;
-      return renderModel(project, model, null, await readNicknames(document), missing, exchange);
+      const nicknames = await readNicknames(document);
+      return assets => renderModel(project, model, null, nicknames, missing, { ...exchange, assets });
     }
 
     function searchExchange(input) {
@@ -580,11 +582,19 @@ async function activate(context) {
         return;
       }
       if (docs) {
-        panel.title = cachedSelection ? "Cached connector model" : selection?.component ?? `${project} model`;
-        panel.webview.html = docs;
+        panel.title = selection?.component ?? "Connector Explorer";
+        panel.webview.html = docs(explorerAssets());
       } else {
         panel.webview.postMessage({ type: "refreshError", message: "Couldn’t reload the model. Install dependencies and try again." });
       }
+    }
+
+    const codiconDirectory = context.asAbsolutePath(path.join("node_modules", "@vscode", "codicons", "dist"));
+    function explorerAssets() {
+      return {
+        source: panel.webview.cspSource,
+        codicon: panel.webview.asWebviewUri(vscode.Uri.file(path.join(codiconDirectory, "codicon.css"))).toString(),
+      };
     }
 
     try {
@@ -594,14 +604,25 @@ async function activate(context) {
         vscode.window.showWarningMessage("Install dependencies to view the connector model.");
         return;
       }
-      panel = vscode.window.createWebviewPanel("mewl.connectorModel", selection?.component ?? `${project} model`,
+      panel = vscode.window.createWebviewPanel("mewl.connectorModel", selection?.component ?? "Connector Explorer",
         { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
-        { enableFindWidget: true, enableScripts: true, localResourceRoots: [] });
-      panel.webview.html = docs;
+        { enableFindWidget: true, enableScripts: true, localResourceRoots: [vscode.Uri.file(codiconDirectory)] });
+      panel.webview.html = docs(explorerAssets());
       openModelPanels.add(reload);
       const subscription = panel.webview.onDidReceiveMessage(async message => {
         if (message?.type === "nicknames") {
           await manageNicknames(document);
+        } else if (message?.type === "settings") {
+          await vscode.commands.executeCommand("workbench.action.openSettings", "@ext:SravanNerella.mewl");
+        } else if (message?.type === "copy") {
+          if (typeof message.text !== "string" || !message.text || message.text.length > 8192) { return; }
+          try {
+            await vscode.env.clipboard.writeText(message.text);
+            void panel.webview.postMessage({ type: "copyResult", message: "Copied to clipboard." });
+          } catch (error) {
+            output.appendLine("Explorer clipboard: " + error.message);
+            void panel.webview.postMessage({ type: "copyResult", message: "Couldn’t copy to the clipboard." });
+          }
         } else if (message?.type === "fetchModel") {
           await fetchModel(message.coordinate);
         } else if (message?.type === "searchExchange") {
