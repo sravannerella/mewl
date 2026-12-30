@@ -7,7 +7,7 @@ const path = require("node:path");
 const test = require("node:test");
 const tar = require("tar");
 const { stageRelease } = require("../cli-download");
-const { createRuntime } = require("../cli-runtime");
+const { cliEnvironment, createRuntime } = require("../cli-runtime");
 
 const binary = process.platform === "win32" ? "mewl.exe" : "mewl";
 
@@ -77,6 +77,28 @@ test("reuses a working existing CLI from PATH or an explicit setting", async t =
     assert.equal(await runtime.hasManaged(), false);
   }
   assert.ok((await fs.stat(override)).isFile());
+});
+
+test("uses a Homebrew CLI even when the extension host PATH omits Homebrew", async t => {
+  if (process.platform === "win32") { return t.skip("Homebrew is unavailable on Windows"); }
+  const { context, root, writeTool } = await fixture(t);
+  const previous = process.env.HOMEBREW_PREFIX;
+  t.after(() => {
+    if (previous === undefined) { delete process.env.HOMEBREW_PREFIX; }
+    else { process.env.HOMEBREW_PREFIX = previous; }
+  });
+  const prefix = path.join(root, "brew");
+  await fs.mkdir(path.join(prefix, "bin"), { recursive: true });
+  const executable = path.join(prefix, "bin", binary);
+  await writeTool(executable);
+  process.env.HOMEBREW_PREFIX = prefix;
+
+  const runtime = createRuntime(context);
+  await runtime.ensure("mewl");
+  assert.equal(await runtime.hasManaged(), false);
+  assert.match(execFileSync(runtime.executable, ["--version"], { env: cliEnvironment(), encoding: "utf8" }), /^mewl /);
+  const mac = cliEnvironment({ PATH: "/usr/bin" }, "darwin").PATH.split(path.delimiter);
+  assert.deepEqual(mac, ["/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"]);
 });
 
 async function mockRelease(t, { bundle, root, version }, { badChecksum, privateRelease } = {}) {

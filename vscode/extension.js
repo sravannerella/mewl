@@ -7,7 +7,7 @@ const { isMap, isPair, isScalar, isSeq, parseDocument, visit } = require("yaml")
 const authoring = require("./mewl-schema.json");
 const { renderModel } = require("./model-preview");
 const { documentKind, formatYaml } = require("./language");
-const { createRuntime } = require("./cli-runtime");
+const { cliEnvironment, createRuntime, executableSetting } = require("./cli-runtime");
 
 const mewlDocuments = { language: "mewl", scheme: "file" };
 let runtime;
@@ -20,6 +20,10 @@ function isApplication(document) {
   return document.uri.scheme === "file" && document.languageId === "mewl" &&
     !document.fileName.toLowerCase().endsWith(".tests.mewl") &&
     documentKind(document.getText()) === "application";
+}
+
+function cliExecutable(configured) {
+  return configured === "mewl" ? runtime?.executable ?? configured : executableSetting(configured);
 }
 
 function formatDocument(document, _options, token) {
@@ -37,16 +41,17 @@ function formatDocument(document, _options, token) {
 }
 
 function cli(document, args, source, callback, timeout = 10000, cwd) {
-  const folder = cwd ?? (document
-    ? projectFor(document.fileName) ?? path.dirname(document.fileName)
+  const file = document?.uri.scheme === "file" ? document.fileName : undefined;
+  const folder = cwd ?? (file
+    ? projectFor(file) ?? path.dirname(file)
     : vscode.workspace.workspaceFolders?.[0]?.uri.fsPath);
   const configured = configuredExecutable(document?.uri ?? (folder && vscode.Uri.file(folder)));
-  const executable = configured === "mewl" ? runtime?.executable ?? configured : configured;
+  const executable = cliExecutable(configured);
   const child = execFile(executable, args, {
-    cwd: folder, timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
+    cwd: folder, env: cliEnvironment(), timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
   }, callback);
-  child.stdin.on("error", () => {});
-  child.stdin.end(source);
+  child.stdin?.on("error", () => {});
+  child.stdin?.end(source);
   return child;
 }
 
@@ -74,7 +79,7 @@ function readModel(document, token) {
     : [];
   const source = JSON.stringify({ dependencies: declared });
   const configured = configuredExecutable(document.uri);
-  const executable = configured === "mewl" ? runtime?.executable ?? configured : configured;
+  const executable = cliExecutable(configured);
   const key = JSON.stringify([project ?? path.dirname(document.fileName), executable, source]);
   if (!modelCache.has(key)) {
     const args = ["model", ...(project ? ["--project", project] : []), "--stdin", "--full"];
@@ -123,6 +128,26 @@ async function activate(context) {
   }
   await ensureCli();
 
+  function showCliUnavailable() {
+    return vscode.window.showErrorMessage(
+      "VS Code couldn’t find Mewl. Set mewl.executable to its full path or restore the extension’s CLI.",
+      "Restore CLI",
+    ).then(choice => choice === "Restore CLI" ? setupCli() : undefined);
+  }
+
+  function withinFolder(file, folder) {
+    const relative = path.relative(folder, file);
+    return !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep);
+  }
+
+  async function saveApplications(folder) {
+    for (const document of vscode.workspace.textDocuments) {
+      if (document.isDirty && isApplication(document) && withinFolder(document.fileName, folder) &&
+          !await document.save()) { return false; }
+    }
+    return true;
+  }
+
   async function workspaceProject(document) {
     if (document && isApplication(document)) {
       return projectFor(document.fileName) ?? path.dirname(document.fileName);
@@ -148,7 +173,7 @@ async function activate(context) {
         if (stderr.trim()) { output.appendLine(stderr.trim()); }
         if (error && !stderr.trim()) { output.appendLine(error.message); }
         if (error?.code === "ENOENT") {
-          vscode.window.showErrorMessage("Mewl CLI unavailable. Run Mewl: Set Up CLI or set mewl.executable.");
+          void showCliUnavailable();
         }
         resolve(!error);
       }, 300000, folder);
@@ -157,13 +182,16 @@ async function activate(context) {
     return result;
   }
 
-  async function appCommand(label, action) {
+  async function appCommand(label, action, uri) {
     const active = vscode.window.activeTextEditor?.document;
-    const document = active && isApplication(active) ? active : undefined;
-    const folder = await workspaceProject(active);
+    const document = !uri && active && isApplication(active) ? active : undefined;
+    const folder = uri?.fsPath ?? await workspaceProject(active);
     if (!folder) { return; }
     if (document?.isDirty && !await document.save()) { return; }
-    await runProjectCommand(label, [action, ...(document ? [document.fileName] : [])], document, folder);
+    const batch = !document && action !== "install";
+    if (batch && !await saveApplications(folder)) { return; }
+    const input = document?.fileName ?? (batch ? folder : undefined);
+    await runProjectCommand(label, [action, ...(input ? [input] : [])], document, folder);
     refresh();
   }
 
@@ -180,10 +208,17 @@ async function activate(context) {
     if (name) { await vscode.window.showTextDocument(vscode.Uri.file(path.join(folder, name))); }
   }
 
-  async function codeCheck() {
+  async function codeCheck(uri) {
     const active = vscode.window.activeTextEditor?.document;
-    const folder = await workspaceProject(active);
+    const folder = uri?.fsPath ?? await workspaceProject(active);
     if (!folder) { return; }
+    if (uri || !active || !isApplication(active)) {
+      if (await saveApplications(folder)) {
+        await runProjectCommand("Running best-practice checks", ["check", folder], undefined, folder);
+      }
+      return;
+    }
+    if (active.isDirty && !await active.save()) { return; }
     const authoredPolicy = path.join(folder, ".mewl", "api-checks.yaml");
     const defaultPolicy = existsSync(authoredPolicy) ? authoredPolicy : path.join(folder, "api-checks.yaml");
     const policy = existsSync(defaultPolicy) ? vscode.Uri.file(defaultPolicy)
@@ -315,7 +350,7 @@ async function activate(context) {
   function watchModelCache(document) {
     const root = projectFor(document.fileName) ?? path.dirname(document.fileName);
     const configured = configuredExecutable(document.uri);
-    const executable = configured === "mewl" ? runtime?.executable ?? configured : configured;
+    const executable = cliExecutable(configured);
     const key = JSON.stringify([root, executable]);
     if (cacheLookups.has(key)) {
       return;
@@ -515,6 +550,12 @@ async function activate(context) {
     return new Promise(resolve => {
       cli(document, ["nicknames", "--json"], undefined, (error, stdout, stderr) => {
         try {
+          if (error?.code === "ENOENT") {
+            output.appendLine(error.message);
+            void showCliUnavailable();
+            resolve(undefined);
+            return;
+          }
           if (error) { throw new Error(stderr.trim() || error.message); }
           resolve(Object.entries(JSON.parse(stdout)).map(([label, description]) => ({ label, description })));
         } catch (failure) {
@@ -527,8 +568,11 @@ async function activate(context) {
 
   async function manageNicknames(document = vscode.window.activeTextEditor?.document) {
     const nicknames = await readNicknames(document);
+    if (nicknames === undefined) { return; }
     if (!nicknames) {
-      vscode.window.showErrorMessage("Mewl couldn’t list nicknames. See the Mewl output channel.");
+      if (await vscode.window.showErrorMessage("Mewl couldn’t list nicknames.", "Show Output") === "Show Output") {
+        output.show(true);
+      }
       return;
     }
     if (!nicknames.length) {
@@ -589,8 +633,8 @@ async function activate(context) {
     },
   },
     vscode.commands.registerCommand("mewl.initialize", initialize),
-    vscode.commands.registerCommand("mewl.generate", () => appCommand("Generating project", "generate")),
-    vscode.commands.registerCommand("mewl.validate", () => appCommand("Validating project", "validate")),
+    vscode.commands.registerCommand("mewl.generate", uri => appCommand("Generating project", "generate", uri)),
+    vscode.commands.registerCommand("mewl.validate", uri => appCommand("Validating project", "validate", uri)),
     vscode.commands.registerCommand("mewl.format", () => {
       if (vscode.window.activeTextEditor?.document.languageId === "mewl") {
         return vscode.commands.executeCommand("editor.action.formatDocument");
@@ -599,7 +643,6 @@ async function activate(context) {
     }),
     vscode.commands.registerCommand("mewl.check", codeCheck),
     vscode.commands.registerCommand("mewl.uninstall", uninstall),
-    vscode.commands.registerCommand("mewl.setupCli", setupCli),
     vscode.commands.registerCommand("mewl.refresh", refresh),
     vscode.commands.registerCommand("mewl.install", install),
     vscode.commands.registerCommand("mewl.openModel", openModel),

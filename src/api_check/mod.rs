@@ -347,9 +347,21 @@ fn report<'a>(
 }
 
 pub(super) fn run(file: Option<&Path>, override_spec: Option<&Path>, json: bool) -> Result<bool> {
+    let default = default_policy(Path::new("."));
+    let (failed, report) = run_policy(file.unwrap_or(&default), override_spec, None, json)?;
+    if let Some(report) = report {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    }
+    Ok(failed)
+}
+
+pub(super) fn default_policy(project: &Path) -> PathBuf {
+    let default = project.join(super::project::CHECK_POLICY);
+    if default.exists() { default } else { project.join(super::project::LEGACY_CHECK_POLICY) }
+}
+
+pub(super) fn run_policy(file: &Path, override_spec: Option<&Path>, application: Option<&Path>, json: bool) -> Result<(bool, Option<serde_json::Value>)> {
     let catalog: Vec<Ruleset> = serde_yaml::from_str(CATALOG)?;
-    let default = Path::new(super::project::CHECK_POLICY);
-    let file = file.unwrap_or_else(|| if default.exists() { default } else { Path::new(super::project::LEGACY_CHECK_POLICY) });
     let file = file
         .canonicalize()
         .with_context(|| format!("Cannot open policy {}", file.display()))?;
@@ -362,7 +374,11 @@ pub(super) fn run(file: Option<&Path>, override_spec: Option<&Path>, json: bool)
         base
     };
     let discover = || {
-        super::first_document(project).map(|file| file.map(|path| project.join(path)))
+        if let Some(application) = application {
+            Ok(Some(application.to_owned()))
+        } else {
+            super::first_document(project).map(|file| file.map(|path| project.join(path)))
+        }
     };
     let spec = if policy.exchange || custom::needs_api(&policy.api_rules) || override_spec.is_some() {
         let path = match (override_spec, policy.spec.as_ref()) {
@@ -413,15 +429,8 @@ pub(super) fn run(file: Option<&Path>, override_spec: Option<&Path>, json: bool)
         .iter()
         .filter(|outcome| outcome.status == Status::Fail)
         .count();
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "version": 1,
-                "spec": spec,
-                "results": results,
-            }))?
-        );
+    let report = if json {
+        Some(serde_json::json!({ "version": 1, "spec": spec, "results": results }))
     } else {
         print_table(&results);
         let skipped = results
@@ -432,8 +441,9 @@ pub(super) fn run(file: Option<&Path>, override_spec: Option<&Path>, json: bool)
             "{} passed, {failures} failed, {skipped} skipped",
             results.len() - failures - skipped
         );
-    }
-    Ok(failures != 0)
+        None
+    };
+    Ok((failures != 0, report))
 }
 
 fn print_table(results: &[Outcome<'_>]) {

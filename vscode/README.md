@@ -6,7 +6,7 @@ Mewl adds formatting, IntelliSense, connector model documentation, and commands 
 
 Download the VSIX for your platform. In VS Code, run **Extensions: Install from VSIX…** and open a trusted workspace. The extension reuses Mewl on your `PATH` or sets up its bundled CLI. To use a custom path, set `mewl.executable`. [Mewl Releases](https://github.com/sravannerella/mewl/releases/latest)
 
-If the CLI is missing, run **Mewl: Set Up CLI**. If the extension has no bundled binary, the command downloads the release matching the extension version and platform, verifies its SHA-256 checksum, and installs it for VS Code. If prompted, sign in with a GitHub account that can read the Mewl repository.
+The extension also checks standard Homebrew locations when VS Code was launched from the desktop. If a command cannot find Mewl, choose **Restore CLI** in the error notification or set `mewl.executable` to the full path printed by `command -v mewl` in your terminal.
 
 ## Commands
 
@@ -14,7 +14,6 @@ Open the Command Palette and type `Mewl`. You can also type `>Mewl` in Quick Ope
 
 | Command | What it does |
 | --- | --- |
-| **Mewl: Set Up CLI** | Finds, installs, or restores the Mewl CLI. |
 | **Mewl: Initialize** | Creates a starter `.mewl` file or imports an existing Mule project. |
 | **Mewl: Install** | Saves the Mewl file, installs connector models, and updates `pom.xml` for Maven and IDE imports. |
 | **Mewl: Validate** | Checks the Mewl application and refreshes diagnostics. |
@@ -23,6 +22,8 @@ Open the Command Palette and type `Mewl`. You can also type `>Mewl` in Quick Ope
 | **Mewl: Show Nicknames** | Lists saved nicknames. Pick an entry to edit its Maven coordinate. |
 | **Mewl: Code Check** | Runs API best-practice checks using the project’s `.mewl/api-checks.yaml` or a selected YAML policy. |
 | **Mewl: Uninstall** | Uninstalls the extension and asks whether to remove its managed CLI. |
+
+Right-click a folder in the Explorer to validate, generate, or check all Mewl projects inside it. These commands use the active application when invoked from the palette with a Mewl app open. Folder commands require a CLI build that supports directory arguments.
 
 Press **Ctrl+Space** for suggestions. Hover over a config for a connection example and a link to its model docs. The book icon opens the connector model. Use **Home** in a component page to return to the connector list and saved nicknames.
 

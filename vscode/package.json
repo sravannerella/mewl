@@ -69,10 +69,6 @@
       {
         "command": "mewl.uninstall",
         "title": "Mewl: Uninstall"
-      },
-      {
-        "command": "mewl.setupCli",
-        "title": "Mewl: Set Up CLI"
       }
     ],
     "configuration": {
@@ -115,6 +111,23 @@
       }
     },
     "menus": {
+      "explorer/context": [
+        {
+          "command": "mewl.validate",
+          "when": "explorerResourceIsFolder && resourceScheme == file && isWorkspaceTrusted",
+          "group": "mewl@1"
+        },
+        {
+          "command": "mewl.generate",
+          "when": "explorerResourceIsFolder && resourceScheme == file && isWorkspaceTrusted",
+          "group": "mewl@2"
+        },
+        {
+          "command": "mewl.check",
+          "when": "explorerResourceIsFolder && resourceScheme == file && isWorkspaceTrusted",
+          "group": "mewl@3"
+        }
+      ],
       "editor/title": [
         {
           "command": "mewl.install",

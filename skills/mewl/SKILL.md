@@ -46,6 +46,8 @@ Use the bundled examples and the installed connector model for implementation de
 4. Make all Mule component changes in the `.mewl` source. Never edit Mule XML directly. Import XML-only projects first and use `mewl generate` to write XML. Edit contracts, config, and external DataWeave under `.mewl/`.
 5. Run `mewl validate <project.mewl> --json`, then `mewl generate <project.mewl> --dry-run --json`. Follow diagnostics to the source field and review the planned file changes. If Mewl reports XML drift, reconcile it before generating. Apply with `mewl generate <project.mewl>` from the project root, review the diff. Use `mewl validate` for application diagnostics and run `mewl check --json` when the project has an API contract or custom rules. Run Maven tests only when writing requested MUnit cases.
 
+For a folder of applications, pass its path to `mewl validate <folder> --json`, `mewl generate <folder> --dry-run --json`, and `mewl check <folder> --json`. When the preview is correct, run `mewl generate <folder>` to write each project in its own directory.
+
 ## Authoring rules
 
 - Use shorthand component keys. Core processors use bare names such as `logger` and `flow-ref`. Qualify connector components such as `http:listener` and `ee:dynamic-evaluate`. Use `files` to select paths under `src/main/mule` and keep shared configurations in `global.xml` when managed there.
