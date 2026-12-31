@@ -90,8 +90,13 @@ Successful shorthand generation records the hashes of managed XML in `target/mew
 
 ## Export, restore, and maintain
 
+Use `mewl update` with a standalone CLI from GitHub Releases. Mewl checks the latest stable version, verifies the platform archive’s SHA-256, and runs the staged binary to confirm its version before replacing the installed copy. Use `mewl update --check` to check for a newer release without replacing the executable. On Windows, the previous executable is kept as a backup.
+
+For a managed installation, use its original installer. For Homebrew run `brew upgrade mewl`. For WinGet run `winget upgrade --id SravanNerella.Mewl --exact` once Mewl is available in the catalog. For Cargo, reinstall from an updated source checkout. Update the VS Code extension to refresh its bundled CLI.
+
 | Command | When to use it |
 | --- | --- |
+| `mewl update [--check]` | Update the standalone CLI to the latest stable GitHub release or check its availability. |
 | `mewl reverse . --output snapshots/backup.mewl` | Create a structural snapshot of an existing project and export its assets alongside the snapshot. |
 | `mewl restore . snapshots/backup.mewl --output restored` | Restore the snapshot against its original, unchanged project. Run `mewl install --project .` first and use a new output directory. |
 | `mewl uninstall [binary]` | Remove the running prebuilt binary or the specified older binary. Use `cargo uninstall mewl` for a Cargo install. |

@@ -60,13 +60,19 @@ function createRuntime(context, downloadRelease = (...args) => require("./cli-do
       const staging = await fs.mkdtemp(path.join(versionDirectory, ".install-"));
       try {
         const staged = path.join(staging, binary);
+        let verified = false;
         if (bundleExists) {
           await fs.copyFile(bundled, staged);
-        } else {
-          await downloadRelease(staging, version, binary, getAccessToken);
+          await fs.chmod(staged, 0o755);
+          verified = await works(staged, version);
         }
-        await fs.chmod(staged, 0o755);
-        if (!await works(staged, version)) {
+        if (!verified && download) {
+          await fs.rm(staged, { force: true });
+          await downloadRelease(staging, version, binary, getAccessToken);
+          await fs.chmod(staged, 0o755);
+          verified = await works(staged, version);
+        }
+        if (!verified) {
           throw new Error(`The Mewl CLI failed the v${version} version check.`);
         }
         try {

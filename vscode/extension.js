@@ -132,9 +132,9 @@ async function activate(context) {
 
   function showCliUnavailable(uri = vscode.window.activeTextEditor?.document.uri) {
     const preferred = configuredExecutable(uri);
-    const choices = preferred === "mewl" ? ["Restore CLI", "Open Settings"] : ["Open Settings"];
+    const choices = preferred === "mewl" ? ["Setup CLI", "Open Settings"] : ["Open Settings"];
     return vscode.window.showErrorMessage("VS Code couldn’t find the Mewl CLI.", ...choices).then(choice => {
-      if (choice === "Restore CLI") { return setupCli(uri); }
+      if (choice === "Setup CLI") { return setupCli(uri); }
       if (choice === "Open Settings") {
         return vscode.commands.executeCommand("workbench.action.openSettings", "@id:mewl.executable");
       }
@@ -269,11 +269,14 @@ async function activate(context) {
         });
         return session?.accessToken;
       }));
-      vscode.window.showInformationMessage("The Mewl CLI is ready.");
+      vscode.window.showInformationMessage("The Mewl CLI is ready to use in VS Code.");
       refresh();
     } catch (error) {
       output.appendLine("CLI setup: " + error.message);
-      vscode.window.showErrorMessage(`Mewl CLI setup failed. ${error.message}`);
+      const choice = await vscode.window.showErrorMessage(`Mewl CLI setup failed. ${error.message}`, "Open Settings");
+      if (choice === "Open Settings") {
+        return vscode.commands.executeCommand("workbench.action.openSettings", "@id:mewl.executable");
+      }
     }
   }
 
@@ -797,7 +800,7 @@ async function activate(context) {
     }),
     vscode.commands.registerCommand("mewl.check", codeCheck),
     vscode.commands.registerCommand("mewl.uninstall", uninstall),
-    vscode.commands.registerCommand("mewl.setupCli", setupCli),
+    vscode.commands.registerCommand("mewl.setupCli", () => setupCli()),
     vscode.commands.registerCommand("mewl.refresh", refresh),
     vscode.commands.registerCommand("mewl.install", install),
     vscode.commands.registerCommand("mewl.openModel", openModel),

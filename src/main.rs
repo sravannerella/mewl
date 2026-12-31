@@ -26,6 +26,7 @@ mod properties;
 mod project;
 mod reference;
 mod uninstall;
+mod update;
 
 type Map<T> = BTreeMap<String, T>;
 const CORE: &str = "http://www.mulesoft.org/schema/mule/core";
@@ -137,6 +138,12 @@ enum Command {
     /// Remove this binary or an explicitly selected older prebuilt binary.
     #[command(after_help = "Example: mewl uninstall /path/to/old/mewl")]
     Uninstall { binary: Option<PathBuf> },
+    /// Update the standalone CLI to the latest stable release.
+    Update {
+        /// Report whether a newer stable release is available without installing it.
+        #[arg(long)]
+        check: bool,
+    },
     /// Install project dependencies or add connectors and install them.
     #[command(visible_alias = "i")]
     #[command(after_help = "Examples:\n  mewl install\n  mewl install http:1.10.3,vm --file order-api.mewl\n  mewl install --project legacy-app\n  mewl install --cache-only http:1.10.3")]
@@ -1711,6 +1718,7 @@ fn plan_pom(input: &Path, output: &Path) -> Result<Vec<project::FileChange>> {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::Update { check } => update::run(check),
         Command::Defaults { project } => defaults::show(&project),
         Command::Upgrade { command: UpgradeCommand::Connectors { query } } => models::upgrade_connectors(query.as_deref()),
         Command::Connectors { query, json } => models::list_connectors(query.as_deref(), json),

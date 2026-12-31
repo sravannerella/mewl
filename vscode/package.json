@@ -3,7 +3,7 @@
   "displayName": "Mewl",
   "publisher": "SravanNerella",
   "description": "Mewl language support, connector-aware editing, and YAML formatting.",
-  "version": "0.23.1",
+  "version": "0.23.2",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -29,6 +29,10 @@
   },
   "contributes": {
     "commands": [
+      {
+        "command": "mewl.setupCli",
+        "title": "Mewl: Setup CLI"
+      },
       {
         "command": "mewl.refresh",
         "title": "Mewl: Refresh Diagnostics"
@@ -85,7 +89,7 @@
           "type": "boolean",
           "default": true,
           "scope": "machine",
-          "description": "Install the bundled Mewl CLI automatically when no existing CLI is available. Restore CLI can still install it on demand."
+          "description": "Install the bundled Mewl CLI automatically when no existing CLI is available. Mewl: Setup CLI can still install it on demand."
         }
       }
     },
