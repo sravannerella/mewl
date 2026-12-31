@@ -827,7 +827,7 @@ fn record_jar(db: &Connection, directory: &Path, jar: &Path) -> Result<()> {
 
 fn maven(directory: &Path, arguments: &[&str]) -> Result<()> {
     let status = Command::new(if cfg!(windows) { "mvn.cmd" } else { "mvn" })
-        .current_dir(directory)
+        .current_dir(dunce::simplified(directory))
         .args(["-B", "-ntp"])
         .args(arguments)
         .status()
@@ -840,8 +840,12 @@ pub(super) fn resolve_dependencies(project: &Path, directory: &Path) -> Result<(
     resolve_dependencies_with_pom(project, directory, None)
 }
 
+fn dependency_output(directory: &Path) -> String {
+    format!("-DoutputDirectory={}", dunce::simplified(directory).display())
+}
+
 pub(super) fn resolve_dependencies_with_pom(project: &Path, directory: &Path, candidate: Option<&str>) -> Result<()> {
-    let output = format!("-DoutputDirectory={}", directory.display());
+    let output = dependency_output(directory);
     let goal = format!("{MAVEN_PLUGIN}:copy-dependencies");
     let mut args = vec![
         goal.as_str(),
@@ -978,12 +982,17 @@ fn java_models(home: &Path, jars: &[PathBuf], batch: &Path, descriptors: &str) -
         include_bytes!("loader/LoadModel.java"),
     )?;
     fs::write(batch.join("connectors.tsv"), descriptors)?;
-    let classpath_file = helper.path().join("classpath");
+    // Maven resolves the output relative to the helper POM. An absolute path
+    // from Rust's canonicalized cache directory can have a Windows verbatim prefix.
+    let classpath_name = "classpath";
     let goal = format!("{MAVEN_PLUGIN}:build-classpath");
-    let output = format!("-Dmdep.outputFile={}", classpath_file.display());
+    let output = format!("-Dmdep.outputFile={classpath_name}");
     maven(helper.path(), &[&goal, &output]).context("Cannot resolve the Mule model loader")?;
-    let cp = fs::read_to_string(classpath_file)?;
-    let classpath = env::join_paths(env::split_paths(cp.trim()).chain(jars.iter().cloned()))?;
+    let cp = fs::read_to_string(helper.path().join(classpath_name))?;
+    let classpath = env::join_paths(
+        env::split_paths(cp.trim()).chain(jars.iter().cloned())
+            .map(|path| dunce::simplified(&path).to_path_buf()),
+    )?;
     let java = env::var_os("JAVA_HOME")
         .map(PathBuf::from)
         .map(|home| {
@@ -994,8 +1003,8 @@ fn java_models(home: &Path, jars: &[PathBuf], batch: &Path, descriptors: &str) -
     let status = Command::new(java)
         .arg("--class-path")
         .arg(classpath)
-        .arg(batch.join("LoadModel.java"))
-        .arg(batch)
+        .arg(dunce::simplified(&batch.join("LoadModel.java")))
+        .arg(dunce::simplified(batch))
         .status()
         .context("A JDK is required to load Java-based Mule connector models")?;
     ensure!(status.success(), "Mule's Java model loader failed");
@@ -1188,6 +1197,16 @@ pub(super) fn fetch(name: &str, version: &str) -> Result<()> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[cfg(windows)]
+    #[test]
+    fn dependency_output_uses_a_maven_compatible_windows_path() {
+        let directory = Path::new(r"\\?\C:\Users\Sample User\target\dependencies");
+        assert_eq!(
+            dependency_output(directory),
+            r"-DoutputDirectory=C:\Users\Sample User\target\dependencies"
+        );
+    }
 
     #[test]
     fn generates_dynamic_evaluate_and_cache_from_the_ee_catalog() {

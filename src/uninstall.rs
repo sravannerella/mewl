@@ -75,7 +75,7 @@ fn is_executable(bytes: &[u8]) -> bool {
         )
 }
 
-fn cargo_installation(path: &Path, name: &str) -> Result<Option<(String, PathBuf)>> {
+pub(super) fn cargo_installation(path: &Path, name: &str) -> Result<Option<(String, PathBuf)>> {
     let Some(root) = path
         .parent()
         .filter(|dir| dir.ends_with("bin"))

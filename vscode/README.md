@@ -2,18 +2,23 @@
 
 Mewl adds formatting, IntelliSense, connector model documentation, and commands for Mule projects.
 
+## Prerequisites
+
+- **JDK 17** and **Apache Maven 3.9.6 or newer** to install Mule connector dependencies and build Mule projects. Run `mvn -version` to check both versions.
+- **Rust with Cargo** if you build the Mewl CLI from source. [Install Rust](https://rustup.rs/)
+
 ## Install
 
-Download the VSIX for your platform. In VS Code, run **Extensions: Install from VSIX…** and open a trusted workspace. The extension reuses Mewl on your `PATH` or sets up its bundled CLI. To use a custom path, set `mewl.executable`. [Mewl Releases](https://github.com/sravannerella/mewl/releases/latest)
+1. Download the VSIX for your platform. Install it with **Extensions: Install from VSIX…** and open a trusted workspace. [Mewl Releases](https://github.com/sravannerella/mewl/releases/latest)
+2. Open the Command Palette and run **Mewl: Setup CLI**. It reuses a working CLI, installs the bundled copy, or downloads and verifies the matching release. VS Code can use the managed CLI immediately.
+3. Run **Mewl: Initialize** to get started.
 
 Search for **Mewl** in VS Code Settings to edit CLI setup.
 
 | Setting | What it does |
 | --- | --- |
 | `mewl.executable` | Use a custom executable path. Leave it as `mewl` to search PATH and standard Homebrew locations. |
-| `mewl.cli.autoSetup` | Install the bundled CLI when needed. Enabled by default. Turn it off to require manual setup. |
-
-When a command can’t find Mewl, choose **Restore CLI** to install the bundled binary or, if the bundle is missing, download and verify the matching release. If you set a custom executable path, **Open Settings** lets you correct it.
+| `mewl.cli.autoSetup` | Install the bundled CLI at startup when needed. Enabled by default. **Mewl: Setup CLI** still works with automatic setup off. |
 
 ## Commands
 
@@ -21,6 +26,7 @@ Open the Command Palette and type `Mewl`. You can also type `>Mewl` in Quick Ope
 
 | Command | What it does |
 | --- | --- |
+| **Mewl: Setup CLI** | Sets up and verifies the CLI for VS Code. |
 | **Mewl: Initialize** | Creates a starter `.mewl` file or imports an existing Mule project. |
 | **Mewl: Install** | Saves the Mewl file, installs connector models, and updates `pom.xml` for Maven and IDE imports. |
 | **Mewl: Validate** | Checks the Mewl application and refreshes diagnostics. |

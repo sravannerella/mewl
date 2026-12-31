@@ -72,9 +72,12 @@ jobs:
           done
       - name: Generate the Homebrew tap's release asset
         run: bash scripts/render-homebrew-formula.sh "${GITHUB_REF_NAME#v}" dist > dist/mewl.rb
+      - name: Package the Windows CLI for WinGet
+        run: python3 scripts/package-winget.py "${GITHUB_REF_NAME#v}" binaries/cli-win32-x64/mewl.exe dist
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --latest
           echo 'The public Homebrew tap syncs mewl.rb from the latest release hourly.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'The release includes SravanNerella.Mewl.yaml for submission to microsoft/winget-pkgs.' >> "$GITHUB_STEP_SUMMARY"

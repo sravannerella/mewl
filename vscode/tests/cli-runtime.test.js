@@ -174,6 +174,19 @@ test("a mismatched archive checksum leaves no installed binary", async t => {
   assert.deepEqual(await fs.readdir(path.join(files.storage, "managed-cli", files.version)), []);
 });
 
+test("explicit setup downloads a verified release when the bundled executable is unusable", async t => {
+  const files = await fixture(t);
+  const fetch = await mockRelease(t, files);
+  await fs.writeFile(path.join(files.bundle, binary), "invalid executable");
+  const runtime = createRuntime(files.context, (...args) => stageRelease(...args, fetch));
+
+  await assert.rejects(runtime.ensure(), /failed the .* version check/);
+  assert.equal(fetch.mock.callCount(), 0);
+  await runtime.reinstall();
+  assert.equal(runtime.executable, path.join(files.storage, "managed-cli", files.version, binary));
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
 test("private release setup requests GitHub access and installs the verified asset", async t => {
   const files = await fixture(t);
   const fetch = await mockRelease(t, files, { privateRelease: true });

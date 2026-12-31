@@ -14,6 +14,7 @@ The final two columns are recommendations for future CLI organization.
 | `mewl search` | Find published connectors in Anypoint Exchange. | Yes | Could become `mewl connectors search`. |
 | `mewl connectors` | List cached connector versions and selected models. | Yes | Could become `mewl connectors list` if connector commands are grouped. |
 | `mewl upgrade connectors` | Select the latest stable models for locally known connector identities. | Yes | Could also fit under `mewl connectors upgrade`. |
+| `mewl update` | Check for or install the latest stable standalone CLI. | Yes | Keep as the CLI installation command. |
 | `mewl resolve` | Resolve a nickname or version override to an exact Maven coordinate. | Yes, for automation | Could become `mewl connectors resolve`. |
 | `mewl model` | Inspect connector components and parameters. | Yes | Absorb local JAR inspection from `inspect`. |
 | `mewl nicknames` | List saved connector aliases and coordinates. | Yes | Group with `remember` and `forget` under `nicknames list/set/remove`. |
