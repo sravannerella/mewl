@@ -1,0 +1,21 @@
+name: Trigger the Homebrew tap sync
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger the tap workflow
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo '::warning::Set the HOMEBREW_TAP_TOKEN Actions secret to enable formula sync.'
+            exit 0
+          fi
+          gh workflow run sync.yml --repo sravannerella/homebrew-mewl --ref main

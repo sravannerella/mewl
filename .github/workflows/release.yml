@@ -77,4 +77,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --latest
-          echo 'The public Homebrew tap syncs mewl.rb from the latest release hourly.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'The Homebrew tap sync is triggered by pushes to Mewl main. Run the tap sync manually if a release is published after the push.' >> "$GITHUB_STEP_SUMMARY"
